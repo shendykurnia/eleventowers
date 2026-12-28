@@ -39,6 +39,38 @@ export function topFloor(units: readonly Unit[]): number {
   return top;
 }
 
+/**
+ * The solid part of a storey: from its outermost room in to the core in the middle.
+ * Empty cells inside it are hallway. Null when nothing is built on that floor.
+ */
+export function floorSpan(units: readonly Unit[], floor: number): { left: number; right: number } | null {
+  let left = Infinity;
+  let right = -Infinity;
+  for (const u of units) {
+    if (u.floor !== floor) continue;
+    if (u.col < left) left = u.col;
+    if (rightOf(u) > right) right = rightOf(u);
+  }
+  if (left === Infinity) return null;
+  return { left: Math.min(left, SHAFT_COL), right: Math.max(right, SHAFT_COL + 1) };
+}
+
+/** Is there floor to stand on here: a room or a hallway? */
+export function isFloor(units: readonly Unit[], floor: number, col: number): boolean {
+  const span = floorSpan(units, floor);
+  return !!span && col >= span.left && col < span.right;
+}
+
+/** Does every room have floor under all of it? Used to refuse changes that would leave something hanging. */
+export function allStand(units: readonly Unit[]): boolean {
+  for (const u of units) {
+    if (u.floor <= LOBBY_FLOOR || u.kind === 'elevator') continue;
+    const span = floorSpan(units, u.floor - 1);
+    if (!span || u.col < span.left || rightOf(u) > span.right) return false;
+  }
+  return true;
+}
+
 export function hasElevator(units: readonly Unit[], floor: number): boolean {
   return unitAt(units, floor, SHAFT_COL)?.kind === 'elevator';
 }
@@ -73,8 +105,9 @@ export function canPlace(units: readonly Unit[], kind: UnitKind, floor: number, 
   for (let c = col; c < col + def.width; c++) {
     if (unitAt(others, floor, c)) return { ok: false, reason: 'Something is already there.' };
   }
-  for (let c = col; c < col + def.width; c++) {
-    if (!unitAt(others, floor - 1, c)) return { ok: false, reason: 'Needs rooms underneath to stand on.' };
+  const below = floorSpan(others, floor - 1);
+  if (!below || col < below.left || col + def.width > below.right) {
+    return { ok: false, reason: 'Needs a floor underneath to stand on.' };
   }
   if (floor >= TUNING.elevatorNeededFrom && !hasElevator(others, floor)) {
     return { ok: false, reason: 'Extend the elevator to this floor first.' };
@@ -84,15 +117,13 @@ export function canPlace(units: readonly Unit[], kind: UnitKind, floor: number, 
 
 export function canRemove(units: readonly Unit[], unit: Unit): PlaceCheck {
   if (DEFS[unit.kind].role === 'fixed' || unit.floor === LOBBY_FLOOR) return { ok: false, reason: 'The lobby stays.' };
-  const left = unit.col;
-  const right = rightOf(unit);
-  const resting = units.some((u) => u.floor === unit.floor + 1 && overlap(left, right, u.col, rightOf(u)) > 0);
-  if (resting) return { ok: false, reason: 'Clear what is above it first.' };
-  if (unit.kind === 'elevator' && unit.floor >= TUNING.elevatorNeededFrom) {
-    if (units.some((u) => u.floor === unit.floor && u.id !== unit.id)) {
+  if (unit.kind === 'elevator') {
+    if (hasElevator(units, unit.floor + 1)) return { ok: false, reason: 'Take the elevator down from the top.' };
+    if (unit.floor >= TUNING.elevatorNeededFrom && units.some((u) => u.floor === unit.floor && u.id !== unit.id)) {
       return { ok: false, reason: 'Rooms on this floor still need it.' };
     }
   }
+  if (!allStand(units.filter((u) => u.id !== unit.id))) return { ok: false, reason: 'Clear what is above it first.' };
   return { ok: true };
 }
 

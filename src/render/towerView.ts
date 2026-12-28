@@ -4,14 +4,15 @@
 import { Application, Container, Graphics, Text } from 'pixi.js';
 import { hourFloat, inWindow } from '../sim/clock';
 import { DEFS, TUNING } from '../sim/defs';
-import { COLS, MAX_FLOORS, SHAFT_COL, topFloor } from '../sim/grid';
+import { COLS, floorSpan, hasElevator, MAX_FLOORS, SHAFT_COL, topFloor, unitAt } from '../sim/grid';
 import { loudestAt } from '../sim/mood';
 import { needsTenant } from '../sim/queries';
 import type { HourWindow, MoodReport, Unit, UnitKind } from '../sim/types';
 
-export const CELL_W = 30;
-export const FLOOR_H = 36;
-const TOWER_W = COLS * CELL_W;
+import { CELL_W, FLOOR_H, floorY, TOWER_W, unitX } from './metrics';
+import { Crowd } from './people';
+
+export { CELL_W, FLOOR_H };
 const FONT = 'system-ui, -apple-system, "Segoe UI", Roboto, sans-serif';
 
 export type Overlay = 'none' | 'noise' | 'mood';
@@ -169,20 +170,6 @@ export function moodColor(mood: number): number {
   return mood >= TUNING.happyAt ? COLOR.teal : mood >= TUNING.noticeBelow ? COLOR.amber : COLOR.coral;
 }
 
-function unitX(col: number): number {
-  return col * CELL_W;
-}
-
-function floorY(floor: number): number {
-  return -floor * FLOOR_H;
-}
-
-interface Car {
-  y: number;
-  target: number;
-  wait: number;
-}
-
 interface Floater {
   text: Text;
   age: number;
@@ -203,6 +190,8 @@ export class TowerView {
   private shade = new Graphics();
   private marks = new Graphics();
   private cars = new Graphics();
+  private peopleLayer = new Graphics();
+  private crowd = new Crowd();
   private pulse = new Graphics();
   private labels = new Container();
   private tagLayer = new Container();
@@ -220,7 +209,6 @@ export class TowerView {
   private panX = 0;
   private panY = 0;
   private cam = { x: 0, y: 0, s: 1, ready: false };
-  private car: Car = { y: 1, target: 1, wait: 1 };
   private time = 0;
   private reducedMotion = false;
   private pointers = new Map<number, { x: number; y: number; sx: number; sy: number; moved: boolean }>();
@@ -243,6 +231,7 @@ export class TowerView {
       this.backdrop,
       this.tower,
       this.cars,
+      this.peopleLayer,
       this.shade,
       this.marks,
       this.pulse,
@@ -269,6 +258,17 @@ export class TowerView {
     if (!this.scene) return;
     this.scene.minute = minute;
     this.scene.speed = speed;
+  }
+
+  /** New tenants walk in from the street; tenants who leave walk out. */
+  tenants(unit: Unit, coming: boolean): void {
+    if (coming) this.crowd.arrive(unit);
+    else this.crowd.depart(unit);
+  }
+
+  /** For checks while developing: how many people are doing what. */
+  crowdSummary(): Record<string, number> {
+    return this.crowd.summary();
   }
 
   setInsets(insets: Insets): void {
@@ -429,7 +429,9 @@ export class TowerView {
       this.dirty = false;
       this.redraw(scene, hour);
     }
-    this.drawCar(scene, dt);
+    this.crowd.update(dt * scene.speed, scene.units, scene.minute);
+    this.crowd.draw(this.peopleLayer, this.reducedMotion);
+    this.drawCar();
     this.drawPulse(scene);
     this.stepFloaters(dt);
   }
@@ -479,15 +481,21 @@ export class TowerView {
     b.rect(-3000, 0, 6000 + TOWER_W, 800).fill(mix(0x111830, 0x39445f, day));
 
     const g = this.tower.clear();
-    for (const u of units) {
-      g.rect(unitX(u.col) - 3, floorY(u.floor) - 1, DEFS[u.kind].width * CELL_W + 4, FLOOR_H + 1).fill(COLOR.ink);
+    // Every storey is solid from its outermost room in to the core: empty cells are hallway.
+    const top = topFloor(units);
+    for (let f = 1; f <= top; f++) {
+      const span = floorSpan(units, f);
+      if (!span) continue;
+      g.rect(unitX(span.left) - 3, floorY(f) - 1, (span.right - span.left) * CELL_W + 4, FLOOR_H + 1).fill(COLOR.ink);
+      for (let c = span.left; c < span.right; c++) {
+        if (!unitAt(units, f, c)) this.drawHall(g, c, f, day, c === SHAFT_COL && !hasElevator(units, f));
+      }
     }
     for (const u of units) {
       const alpha = u.id === scene.liftedId ? 0.3 : 1;
       this.drawUnit(g, u.kind, unitX(u.col), floorY(u.floor), this.windowColor(u, hourInt, day), alpha);
     }
 
-    const top = topFloor(units);
     if (scene.flag) {
       const fx = unitX(SHAFT_COL) + CELL_W / 2;
       const fy = floorY(top);
@@ -541,6 +549,21 @@ export class TowerView {
     const lights = LIGHTS[u.kind] ?? [];
     if (lights.some((w) => inWindow(hour, w))) return LIT[u.kind];
     return mix(COLOR.glassDark, COLOR.glassDay, day);
+  }
+
+  /** An empty stretch of a storey: plain wall, a floor to walk on, a ceiling lamp. */
+  private drawHall(g: Graphics, col: number, floor: number, day: number, stairs: boolean): void {
+    const x = unitX(col);
+    const y = floorY(floor);
+    g.rect(x - 1, y + 1, CELL_W + 1, FLOOR_H - 2).fill(mix(0x27315a, 0x4a5782, day));
+    g.rect(x - 1, y + FLOOR_H - 4, CELL_W + 1, 3).fill(mix(0x3a4674, 0x6a78a6, day));
+    if (stairs) {
+      // Where the elevator does not reach yet, the core is a stairwell.
+      const step = mix(0x56638f, 0x8e9bc4, day);
+      for (let i = 0; i < 5; i++) g.rect(x + 3 + i * 4.6, y + FLOOR_H - 9 - i * 5.6, 6.4, 1.8).fill(step);
+    } else {
+      g.circle(x + CELL_W / 2 - 1, y + 5, 1.7).fill({ color: 0xffe3a6, alpha: 0.95 - day * 0.6 });
+    }
   }
 
   private drawUnit(g: Graphics, kind: UnitKind, x: number, y: number, glass: number, alpha: number): void {
@@ -648,32 +671,11 @@ export class TowerView {
   }
 
   /** The elevator car is decoration: it travels more during rush hours. */
-  private drawCar(scene: Scene, dt: number): void {
-    let max = 1;
-    for (const u of scene.units) if (u.kind === 'elevator' && u.floor > max) max = u.floor;
-    const hour = Math.floor(hourFloat(scene.minute));
-    const rush = (hour >= 6 && hour < 9) || (hour >= 17 && hour < 19) || (hour >= 12 && hour < 14);
-    const quiet = hour >= 23 || hour < 6;
-    const car = this.car;
-    if (max > 1 && scene.speed > 0 && !this.reducedMotion) {
-      if (Math.abs(car.y - car.target) < 0.02) {
-        car.y = car.target;
-        car.wait -= dt * scene.speed;
-        if (car.wait <= 0) {
-          const up = 2 + Math.floor(Math.random() * (max - 1));
-          car.target = car.target === 1 || Math.random() < 0.4 ? up : 1;
-          car.wait = quiet ? 5 + Math.random() * 6 : rush ? 0.4 : 1.2 + Math.random() * 2;
-        }
-      } else {
-        const step = dt * scene.speed * 2.4;
-        car.y += Math.sign(car.target - car.y) * Math.min(step, Math.abs(car.target - car.y));
-      }
-    }
-    car.target = Math.min(car.target, max);
-    car.y = Math.min(car.y, max);
+  /** The car goes where the people waiting for it need it to go. */
+  private drawCar(): void {
     this.cars
       .clear()
-      .roundRect(unitX(SHAFT_COL) + 6, -car.y * FLOOR_H + 5, CELL_W - 14, FLOOR_H - 8, 3)
+      .roundRect(unitX(SHAFT_COL) + 6, -this.crowd.carY * FLOOR_H + 5, CELL_W - 14, FLOOR_H - 8, 3)
       .fill(COLOR.amber);
   }
 

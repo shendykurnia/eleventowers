@@ -257,7 +257,7 @@ export class Ui {
 
     const removable = canRemove(units, u);
     const actions: string[] = [];
-    if (u.kind !== 'elevator') actions.push(`<button class="btn" data-act="move" ${removable.ok ? '' : 'disabled'}>Move · ${short(moveCost(u))}</button>`);
+    if (u.kind !== 'elevator') actions.push(`<button class="btn" data-act="move">Move · ${short(moveCost(u))}</button>`);
     actions.push(
       `<button class="btn danger" data-act="demolish" ${removable.ok ? '' : 'disabled'}>${m.confirmDemolish ? 'Tap again to demolish' : `Demolish · +${short(refundFor(u))}`}</button>`,
     );

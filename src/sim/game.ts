@@ -2,7 +2,7 @@
 
 import { dayOf, hourOf, MIN_PER_HOUR } from './clock';
 import { DEFS, TUNING as T } from './defs';
-import { canPlace, canRemove, LOBBY_FLOOR, SHAFT_COL } from './grid';
+import { allStand, canPlace, canRemove, LOBBY_FLOOR, SHAFT_COL } from './grid';
 import { allReports, moodReport } from './mood';
 import { checkOnboarding, cheapestCost, kindUnlocked } from './onboarding';
 import { hourlyIncome, needsTenant, towerOf } from './queries';
@@ -109,9 +109,12 @@ export function moveCost(unit: Unit): number {
 export function canMove(units: readonly Unit[], unit: Unit, floor: number, col: number): PlaceCheck {
   if (unit.kind === 'elevator') return { ok: false, reason: 'Elevators stay where they are.' };
   if (unit.floor === floor && unit.col === col) return { ok: false, reason: 'It is already here.' };
-  const free = canRemove(units, unit);
-  if (!free.ok) return free;
-  return canPlace(units, unit.kind, floor, col, unit.id);
+  const fits = canPlace(units, unit.kind, floor, col, unit.id);
+  if (!fits.ok) return fits;
+  // Nothing may be left hanging where it used to be.
+  const after = units.map((u) => (u.id === unit.id ? { ...u, floor, col } : u));
+  if (!allStand(after)) return { ok: false, reason: 'Something above still rests on it.' };
+  return { ok: true };
 }
 
 export function move(state: GameState, id: number, floor: number, col: number): ActionResult {

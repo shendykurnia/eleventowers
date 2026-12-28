@@ -319,11 +319,17 @@ async function start(): Promise<void> {
         // Spelled out for the first few, then just the money.
         const words = state.moveIns <= 3 || e.deposit === 0 ? 'Moved in' : '';
         const cashPart = e.deposit > 0 ? `+${short(e.deposit)}` : '';
-        if (unit) view.floatText(slotOf(unit), [words, cashPart].filter(Boolean).join(' '));
+        if (unit) {
+          view.floatText(slotOf(unit), [words, cashPart].filter(Boolean).join(' '));
+          view.tenants(unit, true);
+        }
         sound.play('movein');
       } else if (e.type === 'moveout' || e.type === 'notice') {
         const unit = findUnit(state, e.unitId);
-        if (unit) view.floatText(slotOf(unit), e.type === 'notice' ? 'Thinking of leaving' : 'Moved out', false);
+        if (unit) {
+          view.floatText(slotOf(unit), e.type === 'notice' ? 'Thinking of leaving' : 'Moved out', false);
+          if (e.type === 'moveout') view.tenants(unit, false);
+        }
         sound.play(e.type);
       } else if (e.type === 'unlock') {
         sound.play('unlock');
@@ -503,6 +509,7 @@ async function start(): Promise<void> {
         dirty = true;
       },
       sound,
+      people: () => view.crowdSummary(),
       cash(amount: number) {
         state.cash += amount;
         dirty = true;

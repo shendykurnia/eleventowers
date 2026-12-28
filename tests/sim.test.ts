@@ -61,6 +61,46 @@ describe('placement', () => {
     expect(canRemove(unitsOf(state), above).ok).toBe(true);
   });
 
+  it('treats hallway as floor: you can build over it, but not past the edge below', () => {
+    const state = createGame();
+    add(state, 'apartment', 2, 0);
+    // Floor 2 is now solid from the window in to the core, so all of the left wing carries.
+    expect(canPlace(unitsOf(state), 'apartment', 3, 2).ok).toBe(true);
+    expect(canPlace(unitsOf(state), 'office', 3, 2).ok).toBe(true);
+    // Nothing is built on the right of floor 2, so the right wing has no floor.
+    expect(canPlace(unitsOf(state), 'apartment', 3, 6).reason).toMatch(/underneath/);
+
+    const other = createGame();
+    add(other, 'apartment', 2, 3);
+    // The floor below only reaches column 3, so nothing can hang out past it.
+    expect(canPlace(unitsOf(other), 'apartment', 3, 3).ok).toBe(true);
+    expect(canPlace(unitsOf(other), 'apartment', 3, 2).reason).toMatch(/underneath/);
+  });
+
+  it('will not remove or move a room if something above would lose its floor', () => {
+    const state = createGame();
+    const outer = add(state, 'apartment', 2, 0);
+    const inner = add(state, 'apartment', 2, 3);
+    const above = add(state, 'apartment', 3, 0);
+    const units = unitsOf(state);
+    // The window apartment is the edge of the floor that the one above stands on.
+    expect(canRemove(units, outer).ok).toBe(false);
+    expect(canMove(units, outer, 2, 9).ok).toBe(false);
+    // The inner one carries nothing by itself, so it is free to go.
+    expect(canRemove(units, inner).ok).toBe(true);
+    expect(canMove(units, inner, 2, 9).ok).toBe(true);
+    // And the top one can always move.
+    expect(canMove(units, above, 3, 2).ok).toBe(true);
+  });
+
+  it('takes the elevator down from the top only', () => {
+    const state = createGame();
+    const low = add(state, 'elevator', 2, SHAFT_COL);
+    const high = add(state, 'elevator', 3, SHAFT_COL);
+    expect(canRemove(unitsOf(state), low).ok).toBe(false);
+    expect(canRemove(unitsOf(state), high).ok).toBe(true);
+  });
+
   it('suggests a window spot on the lowest free floor', () => {
     expect(suggestSpot(unitsOf(createGame()), 'apartment')).toEqual({ floor: 2, col: 0 });
   });
