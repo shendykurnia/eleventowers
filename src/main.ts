@@ -11,6 +11,7 @@ import { builtCount, findUnit, unitsOf } from './sim/queries';
 import { clearSave, loadGame, saveGame, type KeyValueStore } from './sim/save';
 import type { GameState, MoodReport, PlaceCheck, RentLevel, Unit, UnitKind } from './sim/types';
 import { TowerView, type Cell, type Overlay, type PointPhase, type Slot, type TagView } from './render/towerView';
+import { Sound } from './ui/audio';
 import { short, signed } from './ui/format';
 import { HintQueue, STEP_HINTS, type HintContext, type HintDef } from './ui/hints';
 import { Ui } from './ui/ui';
@@ -43,6 +44,10 @@ async function start(): Promise<void> {
   app.appendChild(stage);
 
   const store = openStore();
+  const sound = new Sound(store);
+  // Browsers hold audio back until the player taps or presses a key.
+  window.addEventListener('pointerdown', () => sound.wake(), true);
+  window.addEventListener('keydown', () => sound.wake(), true);
   let state: GameState = loadGame(store) ?? createGame(newSeed());
 
   // What the player is doing right now. None of this is saved.
@@ -134,19 +139,24 @@ async function start(): Promise<void> {
   }
 
   function commit(): void {
-    if (!ghost || !kind || !ghostCheck()?.ok) return;
+    if (!ghost || !kind) return;
+    if (!ghostCheck()?.ok) return sound.play('deny');
     if (mode === 'build') {
       const k = kind;
       const result = place(state, k, ghost.floor, ghost.col);
       if (!result.ok || !result.unit) return;
       undo = { id: result.unit.id, until: now + 5 };
+      sound.play('place');
       const near = snap(k, ghost);
       const next = canPlace(units(), k, near.floor, near.col).ok ? near : suggestSpot(units(), k);
       if (next && state.cash >= DEFS[k].cost) ghost = next;
       else leaveMode();
     } else {
       const unit = selected();
-      if (unit && move(state, unit.id, ghost.floor, ghost.col).ok) leaveMode();
+      if (unit && move(state, unit.id, ghost.floor, ghost.col).ok) {
+        sound.play('place');
+        leaveMode();
+      }
     }
     dirty = true;
   }
@@ -173,6 +183,7 @@ async function start(): Promise<void> {
     const next = hit && hit.kind !== 'lobby' && hasFeature(state, 'inspector') && hit.id !== selectedId ? hit.id : null;
     if (next !== selectedId) {
       selectedId = next;
+      if (next !== null) sound.play('tap');
       confirmDemolishUntil = 0;
       dirty = true;
     }
@@ -182,7 +193,9 @@ async function start(): Promise<void> {
 
   function act(name: string, arg: string): void {
     dirty = true;
-    if (name !== 'menu' && name !== 'reset') menuOpen = false;
+    if (!['menu', 'reset', 'music', 'sfx'].includes(name)) menuOpen = false;
+    // Placing, undoing and demolishing have their own sounds; everything else gets a soft tick.
+    if (!['place', 'undo', 'demolish', 'sfx'].includes(name)) sound.play('tap');
     switch (name) {
       case 'pick':
         pick(arg as UnitKind);
@@ -195,6 +208,7 @@ async function start(): Promise<void> {
         break;
       case 'undo':
         if (undo && demolish(state, undo.id, true).ok) {
+          sound.play('undo');
           if (selectedId === undo.id) selectedId = null;
           if (mode === 'build' && kind) ghost = suggestSpot(units(), kind) ?? ghost;
         }
@@ -225,6 +239,7 @@ async function start(): Promise<void> {
           const slot = slotOf(unit);
           const result = demolish(state, unit.id);
           if (result.ok) {
+            sound.play('demolish');
             view.floatText(slot, `+${short(result.refund ?? 0)}`);
             selectedId = null;
             if (undo?.id === unit.id) undo = null;
@@ -232,9 +247,17 @@ async function start(): Promise<void> {
           confirmDemolishUntil = 0;
         } else {
           confirmDemolishUntil = now + 4;
+          sound.play('tap');
         }
         break;
       }
+      case 'music':
+        sound.setMusic(!sound.musicOn);
+        break;
+      case 'sfx':
+        sound.setSfx(!sound.sfxOn);
+        sound.play('tap');
+        break;
       case 'rent':
         if (selectedId !== null) setRent(state, selectedId, arg as RentLevel);
         break;
@@ -281,7 +304,10 @@ async function start(): Promise<void> {
   window.addEventListener('resize', () => (dirty = true));
   const save = () => saveGame(state, store);
   window.addEventListener('pagehide', save);
-  document.addEventListener('visibilitychange', () => document.hidden && save());
+  document.addEventListener('visibilitychange', () => {
+    if (document.hidden) save();
+    sound.setHidden(document.hidden);
+  });
 
   // ---------- events from the simulation ----------
 
@@ -294,17 +320,25 @@ async function start(): Promise<void> {
         const words = state.moveIns <= 3 || e.deposit === 0 ? 'Moved in' : '';
         const cashPart = e.deposit > 0 ? `+${short(e.deposit)}` : '';
         if (unit) view.floatText(slotOf(unit), [words, cashPart].filter(Boolean).join(' '));
+        sound.play('movein');
       } else if (e.type === 'moveout' || e.type === 'notice') {
         const unit = findUnit(state, e.unitId);
         if (unit) view.floatText(slotOf(unit), e.type === 'notice' ? 'Thinking of leaving' : 'Moved out', false);
+        sound.play(e.type);
       } else if (e.type === 'unlock') {
-        if (e.grant > 0) ui.cashNote(`City grant +${short(e.grant)}`);
+        sound.play('unlock');
+        if (e.grant > 0) {
+          ui.cashNote(`City grant +${short(e.grant)}`);
+          sound.play('grant', 0.5);
+        }
         for (const id of STEP_HINTS[e.step] ?? []) hints.enqueue(id, state);
       } else if (e.type === 'dayEnd') {
         const net = e.income - e.upkeep;
         ui.ribbon(`Day ${e.day} done: ${net >= 0 ? '+' : '-'}${short(Math.abs(net))}`);
+        sound.play('day');
       } else if (e.type === 'toppedOut') {
         ui.ribbon('Topped out at floor 11');
+        sound.play('topped', 0.3);
       }
     }
     state.events = [];
@@ -391,6 +425,8 @@ async function start(): Promise<void> {
       confirmDemolish: now < confirmDemolishUntil,
       menuOpen,
       confirmReset: now < confirmResetUntil,
+      musicOn: sound.musicOn,
+      sfxOn: sound.sfxOn,
     });
     ui.setHint(hint);
     view.setInsets(ui.insets());
@@ -438,6 +474,7 @@ async function start(): Promise<void> {
     const hour = hourOf(state.minute);
     if (hour !== lastHour) {
       lastHour = hour;
+      sound.setDaylight(hour >= 7 && hour < 18 ? 1 : hour >= 5 && hour < 21 ? 0.5 : 0);
       dirty = true;
     }
 
@@ -465,6 +502,7 @@ async function start(): Promise<void> {
         advance(state, minutes);
         dirty = true;
       },
+      sound,
       cash(amount: number) {
         state.cash += amount;
         dirty = true;

@@ -178,6 +178,20 @@ button:focus-visible {
   font-weight: 500;
 }
 
+.btn.switch {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+}
+
+.btn.switch b {
+  color: var(--muted);
+}
+
+.btn.switch[aria-checked='true'] b {
+  color: var(--amber);
+}
+
 /* ---------- buttons ---------- */
 
 .btn {

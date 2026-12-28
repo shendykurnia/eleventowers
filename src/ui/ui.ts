@@ -29,6 +29,8 @@ export interface UiModel {
   confirmDemolish: boolean;
   menuOpen: boolean;
   confirmReset: boolean;
+  musicOn: boolean;
+  sfxOn: boolean;
 }
 
 export type Act = (name: string, arg: string) => void;
@@ -144,7 +146,10 @@ export class Ui {
     parts.push(`<button class="chip icon menuBtn" data-act="menu" aria-label="Menu" aria-expanded="${m.menuOpen}">${DOTS}</button>`);
     if (m.menuOpen) {
       parts.push(
-        `<div class="menu"><div class="menuTitle">Eleven Towers <span>prototype</span></div><button class="btn" data-act="reset">${m.confirmReset ? 'Tap again to start over' : 'Start over'}</button></div>`,
+        `<div class="menu"><div class="menuTitle">Eleven Towers <span>prototype</span></div>` +
+          `<button class="btn switch" data-act="music" role="switch" aria-checked="${m.musicOn}"><span>Music</span><b>${m.musicOn ? 'On' : 'Off'}</b></button>` +
+          `<button class="btn switch" data-act="sfx" role="switch" aria-checked="${m.sfxOn}"><span>Sound effects</span><b>${m.sfxOn ? 'On' : 'Off'}</b></button>` +
+          `<button class="btn" data-act="reset">${m.confirmReset ? 'Tap again to start over' : 'Start over'}</button></div>`,
       );
     }
     return parts.join('');
