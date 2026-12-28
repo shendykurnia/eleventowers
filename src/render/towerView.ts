@@ -56,6 +56,8 @@ export interface Scene {
   pulses: Slot[];
   /** Game speed multiplier, 0 when paused. Only used for cosmetic motion. */
   speed: number;
+  /** Elevator cars in the shaft. */
+  cars: number;
   flag: boolean;
 }
 
@@ -95,6 +97,7 @@ const BODY: Record<UnitKind, number> = {
   restaurant: 0xa2414f,
   gym: 0xc85a44,
   garden: 0x24513a,
+  stairs: 0x56638f,
 };
 
 /** The wall colour of each unit, for swatches in the UI. */
@@ -109,6 +112,7 @@ const LIT: Record<UnitKind, number> = {
   restaurant: 0xffd2b0,
   gym: 0xffd9cf,
   garden: 0x6fcf86,
+  stairs: 0xc3cdea,
 };
 
 /** Hours when a unit's windows glow. */
@@ -213,6 +217,8 @@ export class TowerView {
   private reducedMotion = false;
   private pointers = new Map<number, { x: number; y: number; sx: number; sy: number; moved: boolean }>();
   private pinch: { dist: number; zoom: number; mx: number; my: number } | null = null;
+  /** True while the camera is gliding back to the whole-tower view. */
+  private homing = false;
 
   async init(parent: HTMLElement): Promise<void> {
     await this.app.init({
@@ -276,6 +282,22 @@ export class TowerView {
     return this.crowd.summary();
   }
 
+  /** Has the player zoomed in or moved the camera away from the whole-tower view? */
+  get zoomed(): boolean {
+    return this.zoom > 1.001 && !this.homing;
+  }
+
+  /** Glides back to the view that fits the whole tower. */
+  resetView(): void {
+    if (this.reducedMotion) {
+      this.zoom = 1;
+      this.panX = 0;
+      this.panY = 0;
+    } else {
+      this.homing = this.zoom > 1.001;
+    }
+  }
+
   setInsets(insets: Insets): void {
     this.insets = insets;
   }
@@ -336,6 +358,7 @@ export class TowerView {
       return { x: e.clientX - r.left, y: e.clientY - r.top };
     };
     el.addEventListener('pointerdown', (e) => {
+      this.homing = false;
       const p = local(e);
       this.pointers.set(e.pointerId, { x: p.x, y: p.y, sx: p.x, sy: p.y, moved: false });
       try {
@@ -397,6 +420,7 @@ export class TowerView {
       'wheel',
       (e) => {
         e.preventDefault();
+        this.homing = false;
         this.zoom = Math.max(1, Math.min(3, this.zoom * Math.exp(-e.deltaY * 0.0015)));
       },
       { passive: false },
@@ -406,6 +430,16 @@ export class TowerView {
   // ---------- per frame ----------
 
   private frame(dt: number): void {
+    if (this.homing) {
+      const k = Math.min(1, dt * 9);
+      this.zoom += (1 - this.zoom) * k;
+      this.panX -= this.panX * k;
+      this.panY -= this.panY * k;
+      if (this.zoom < 1.01) {
+        this.zoom = 1;
+        this.homing = false;
+      }
+    }
     const scene = this.scene;
     if (!scene) return;
     this.time += dt;
@@ -434,7 +468,7 @@ export class TowerView {
       this.dirty = false;
       this.redraw(scene, hour);
     }
-    this.crowd.update(dt * scene.speed, scene.units, scene.minute);
+    this.crowd.update(dt * scene.speed, scene.units, scene.minute, scene.cars);
     this.crowd.draw(this.peopleLayer, this.reducedMotion);
     this.drawCar();
     this.drawPulse(scene);
@@ -550,6 +584,7 @@ export class TowerView {
 
   private windowColor(u: Unit, hour: number, day: number): number {
     if (u.kind === 'garden') return mix(0x3f8f58, LIT.garden, day);
+    if (u.kind === 'stairs') return mix(0x8e9bc4, LIT.stairs, day);
     if (needsTenant(u.kind) && !u.tenant) return COLOR.glassDark;
     const lights = LIGHTS[u.kind] ?? [];
     if (lights.some((w) => inWindow(hour, w))) return LIT[u.kind];
@@ -601,6 +636,12 @@ export class TowerView {
         case 'garden':
           g.rect(cx + 13, top + 20, 2, 12).fill({ color: 0x1a3a29, alpha });
           g.circle(cx + 14, top + 15, 7.5).fill({ color: glass, alpha });
+          break;
+        case 'stairs':
+          // A flight going down to the floor below, with a handrail.
+          g.rect(cx + 2, top + FLOOR_H - 9, 24, 6).fill({ color: 0x232d52, alpha });
+          for (let i = 0; i < 5; i++) g.rect(cx + 3 + i * 4.6, top + FLOOR_H - 10 - i * 5, 6.2, 2).fill({ color: glass, alpha });
+          g.moveTo(cx + 4, top + FLOOR_H - 17).lineTo(cx + 25, top + 6).stroke({ width: 1.2, color: glass, alpha: alpha * 0.7 });
           break;
         case 'elevator':
           g.rect(cx + 2, top, 1.5, FLOOR_H - 2).fill({ color: 0x2a3866, alpha });
@@ -676,12 +717,18 @@ export class TowerView {
   }
 
   /** The elevator car is decoration: it travels more during rush hours. */
-  /** The car goes where the people waiting for it need it to go. */
+  /** The cars go where the people waiting for them need them to go. Several share the shaft side by side. */
   private drawCar(): void {
-    this.cars
-      .clear()
-      .roundRect(unitX(SHAFT_COL) + 6, -this.crowd.carY * FLOOR_H + 5, CELL_W - 14, FLOOR_H - 8, 3)
-      .fill(COLOR.amber);
+    const floors = this.crowd.carFloors;
+    const n = floors.length;
+    const room = n === 1 ? CELL_W - 14 : CELL_W - 9;
+    const gapX = 2;
+    const w = (room - gapX * (n - 1)) / n;
+    const left = unitX(SHAFT_COL) + (CELL_W - 2 - room) / 2;
+    this.cars.clear();
+    floors.forEach((y, i) => {
+      this.cars.roundRect(left + i * (w + gapX), -y * FLOOR_H + 5, w, FLOOR_H - 8, Math.min(3, w / 3)).fill(COLOR.amber);
+    });
   }
 
   private drawPulse(scene: Scene): void {

@@ -4,7 +4,7 @@ import { dayOf } from '../src/sim/clock';
 import { TUNING } from '../src/sim/defs';
 import { advance, createGame } from '../src/sim/game';
 import { factorValue, moodReport } from '../src/sim/mood';
-import { builtCount, unitsOf } from '../src/sim/queries';
+import { builtCount, unitsOf, waitsFor } from '../src/sim/queries';
 import type { GameState, UnitKind } from '../src/sim/types';
 
 interface Run {
@@ -15,6 +15,9 @@ interface Run {
   toppedDay: number;
   /** The most homes kept awake at any one time. */
   worstNoise: number;
+  /** The most Access ever lost to elevator queues. */
+  worstWaits: number;
+  cashAtTop: number;
 }
 
 function noisyHomes(state: GameState): number {
@@ -25,7 +28,7 @@ function noisyHomes(state: GameState): number {
 /** Lets the bot play: one action at most every game hour, about the pace of watch mode. */
 function play(seed: number, days: number): Run {
   const state = createGame(seed);
-  const run: Run = { state, actions: [], refused: 0, minCash: Infinity, toppedDay: -1, worstNoise: 0 };
+  const run: Run = { state, actions: [], refused: 0, minCash: Infinity, toppedDay: -1, worstNoise: 0, worstWaits: 0, cashAtTop: 0 };
   for (let hour = 0; hour < days * 24; hour++) {
     const action = chooseAction(state);
     if (action && action.type !== 'wait') {
@@ -36,7 +39,11 @@ function play(seed: number, days: number): Run {
     advance(state, 60);
     run.minCash = Math.min(run.minCash, state.cash);
     run.worstNoise = Math.max(run.worstNoise, noisyHomes(state));
-    if (run.toppedDay < 0 && state.towers[0].toppedOut) run.toppedDay = dayOf(state.minute);
+    run.worstWaits = Math.max(run.worstWaits, waitsFor(state));
+    if (run.toppedDay < 0 && state.towers[0].toppedOut) {
+      run.toppedDay = dayOf(state.minute);
+      run.cashAtTop = state.cash;
+    }
   }
   return run;
 }
@@ -49,8 +56,24 @@ describe('the bot', () => {
     for (const run of runs) {
       expect(run.refused).toBe(0);
       expect(run.minCash).toBeGreaterThanOrEqual(0);
-      expect(run.toppedDay).toBeGreaterThan(0);
+      // The balance target: a tower takes the bot about a week, not four days.
+      expect(run.toppedDay).toBeGreaterThanOrEqual(6);
       expect(run.toppedDay).toBeLessThanOrEqual(10);
+    }
+  });
+
+  it('adds elevator cars before anyone has to queue, and finds a use for stairs', () => {
+    for (const run of runs) {
+      expect(run.state.towers[0].cars).toBeGreaterThan(1);
+      expect(run.worstWaits).toBe(0);
+      expect(builtCount(run.state, 'stairs')).toBeGreaterThan(0);
+    }
+  });
+
+  it('does not pile up cash once the tower is full', () => {
+    for (const run of runs) {
+      const days = dayOf(run.state.minute) - run.toppedDay;
+      expect((run.state.cash - run.cashAtTop) / days).toBeLessThan(215_000);
     }
   });
 

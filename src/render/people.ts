@@ -37,6 +37,8 @@ interface Person {
   waited: number;
   /** Which side of the shaft they queue on. */
   side: -1 | 1;
+  /** The car they are riding in, or -1. */
+  car: number;
   pace: number;
   phase: number;
   shirt: number;
@@ -48,7 +50,9 @@ const MAX_PEOPLE = 48;
 const WALK = 26; // world pixels a second at 1x
 const CLIMB = 0.75; // floors a second on the stairs
 const LIFT = 2.6; // floors a second in the elevator
-const LIFT_SEATS = 8;
+const LIFT_SEATS = 6;
+/** People will walk this far to a staircase rather than wait for the elevator. */
+const STAIRS_WALK = 4 * CELL_W;
 /** How close to the shaft counts as "at the elevator door". */
 const DOOR = 11;
 const STREET_LEFT = -150;
@@ -70,13 +74,17 @@ function inHours(hour: number, from: number, to: number): boolean {
   return hour >= from && hour < to;
 }
 
-export class Crowd {
-  /** Where the elevator car is, as a floor number. */
-  carY = 1;
+/** One elevator car. Several can share the shaft. */
+interface Car {
+  /** Where it is, as a floor number. */
+  y: number;
+  target: number | null;
+  dwell: number;
+}
 
+export class Crowd {
+  private cars: Car[] = [{ y: 1, target: null, dwell: 0 }];
   private people: Person[] = [];
-  private carTarget: number | null = null;
-  private carDwell = 0;
   private lastMinute = -1;
   private spawnClock = 0;
   private units: readonly Unit[] = [];
@@ -90,17 +98,17 @@ export class Crowd {
    * Moves everyone along. `seconds` is real time already scaled by the game speed,
    * so people freeze when the game is paused.
    */
-  update(seconds: number, units: readonly Unit[], minute: number): void {
+  update(seconds: number, units: readonly Unit[], minute: number, carCount = 1): void {
     this.units = units;
     this.liftTop = elevatorTop(units);
+    this.fitCars(Math.max(1, carCount));
 
     let minutes = this.lastMinute < 0 ? 0 : minute - this.lastMinute;
     this.lastMinute = minute;
     if (minutes < 0) {
       // The clock went backwards: a new game.
       this.people = [];
-      this.carY = 1;
-      this.carTarget = null;
+      this.cars = this.cars.map(() => ({ y: 1, target: null, dwell: 0 }));
       minutes = 0;
     }
     // A big jump means time was skipped; do not flood the tower to catch up.
@@ -114,7 +122,29 @@ export class Crowd {
 
     for (const p of this.people) this.step(p, seconds, minutes);
     this.people = this.people.filter((p) => p.goals.length > 0);
-    this.moveCar(seconds);
+    this.cars.forEach((car, i) => this.moveCar(car, i, seconds));
+  }
+
+  /** Where each car is, as floor numbers. */
+  get carFloors(): number[] {
+    return this.cars.map((c) => c.y);
+  }
+
+  /** Adds or takes away cars. Anyone in a car that goes steps out where it was. */
+  private fitCars(count: number): void {
+    while (this.cars.length < count) this.cars.push({ y: 1, target: null, dwell: 0 });
+    while (this.cars.length > count) {
+      const gone = this.cars.length - 1;
+      const at = Math.round(this.cars[gone].y);
+      for (const p of this.people) {
+        if (p.mode === 'ride' && p.car === gone) {
+          p.y = at;
+          p.car = -1;
+          p.mode = 'think';
+        }
+      }
+      this.cars.pop();
+    }
   }
 
   /** New tenants walk in from the street. */
@@ -202,6 +232,7 @@ export class Crowd {
       stay: 0,
       waited: 0,
       side: x < CORE_X ? -1 : 1,
+      car: -1,
       pace: between(0.85, 1.2),
       phase: Math.random() * 6,
       shirt: pickFrom(SHIRTS),
@@ -221,6 +252,19 @@ export class Crowd {
     if (floor <= 1) return true;
     const span = floorSpan(this.units, floor);
     return !!span && x >= unitX(span.left) - 2 && x <= unitX(span.right) + 2;
+  }
+
+  /** Where the nearest built staircase between two neighbouring floors is, if one is within a short walk. */
+  private shortcut(from: number, to: number, x: number): number | null {
+    let best: number | null = null;
+    for (const u of this.units) {
+      // A staircase links its own floor with the one below.
+      if (u.kind !== 'stairs' || u.floor !== Math.max(from, to)) continue;
+      const at = unitX(u.col) + CELL_W / 2 - 1;
+      if (Math.abs(at - x) > STAIRS_WALK) continue;
+      if (best === null || Math.abs(at - x) < Math.abs(best - x)) best = at;
+    }
+    return best;
   }
 
   private step(p: Person, seconds: number, minutes: number): void {
@@ -297,6 +341,21 @@ export class Crowd {
       return;
     }
 
+    // One floor away, with stairs of the player's own close by: take the short cut.
+    if (Math.abs(goal.floor - floor) === 1) {
+      const flight = this.shortcut(floor, goal.floor, p.x);
+      if (flight !== null) {
+        if (Math.abs(p.x - flight) > 0.5) {
+          p.walkTo = flight;
+          p.mode = 'walk';
+        } else {
+          p.climbTo = goal.floor;
+          p.mode = 'stairs';
+        }
+        return;
+      }
+    }
+
     // Another floor: get to the core first.
     if (Math.abs(p.x - CORE_X) > DOOR + 0.5) {
       p.side = p.x < CORE_X ? -1 : 1;
@@ -322,46 +381,51 @@ export class Crowd {
     p.mode = 'stairs';
   }
 
-  private moveCar(seconds: number): void {
+  private moveCar(car: Car, index: number, seconds: number): void {
     const top = this.liftTop;
-    if (this.carY > top) this.carY = top;
-    const riders = this.people.filter((p) => p.mode === 'ride');
+    if (car.y > top) car.y = top;
+    const riders = this.people.filter((p) => p.mode === 'ride' && p.car === index);
     for (const r of riders) if (r.rideTo > top) r.rideTo = top;
 
-    if (this.carDwell > 0) {
-      this.carDwell -= seconds;
+    if (car.dwell > 0) {
+      car.dwell -= seconds;
       return;
     }
-    if (this.carTarget === null || this.carTarget > top) {
-      this.carTarget = null;
+    if (car.target === null || car.target > top) {
+      car.target = null;
       if (riders.length) {
         // Drop off whoever is closest.
         let best = riders[0].rideTo;
-        for (const r of riders) if (Math.abs(r.rideTo - this.carY) < Math.abs(best - this.carY)) best = r.rideTo;
-        this.carTarget = best;
+        for (const r of riders) if (Math.abs(r.rideTo - car.y) < Math.abs(best - car.y)) best = r.rideTo;
+        car.target = best;
       } else {
-        // Otherwise answer whoever has waited longest.
+        // Otherwise answer whoever has waited longest, unless another car is already on its way there.
+        const taken = new Set(this.cars.filter((c) => c !== car && c.target !== null).map((c) => c.target));
         let longest: Person | null = null;
-        for (const p of this.people) if (p.mode === 'wait' && (!longest || p.waited > longest.waited)) longest = p;
-        if (longest) this.carTarget = Math.round(longest.y);
+        for (const p of this.people) {
+          if (p.mode !== 'wait' || taken.has(Math.round(p.y))) continue;
+          if (!longest || p.waited > longest.waited) longest = p;
+        }
+        if (longest) car.target = Math.round(longest.y);
       }
-      if (this.carTarget === null) return;
+      if (car.target === null) return;
     }
     const dist = LIFT * seconds;
-    if (Math.abs(this.carTarget - this.carY) > dist) {
-      this.carY += Math.sign(this.carTarget - this.carY) * dist;
+    if (Math.abs(car.target - car.y) > dist) {
+      car.y += Math.sign(car.target - car.y) * dist;
       return;
     }
     // Doors open: let people off, then on.
-    const here = this.carTarget;
-    this.carY = here;
-    this.carTarget = null;
-    this.carDwell = 0.45;
+    const here = car.target;
+    car.y = here;
+    car.target = null;
+    car.dwell = 0.45;
     let aboard = 0;
     for (const r of riders) {
       if (r.rideTo === here) {
         r.y = here;
         r.x = CORE_X;
+        r.car = -1;
         r.mode = 'think';
       } else {
         aboard += 1;
@@ -371,6 +435,7 @@ export class Crowd {
     for (const p of queue) {
       if (aboard >= LIFT_SEATS) break;
       p.mode = 'ride';
+      p.car = index;
       aboard += 1;
     }
   }

@@ -4,11 +4,11 @@
 import { dayOf } from './clock';
 import { DEFS, TUNING as T } from './defs';
 import { elevatorTop } from './grid';
-import { factorValue, moodReport } from './mood';
-import { builtCount, occupiedCount, roomCount, tenantCount, towerOf, unitsOf } from './queries';
+import { elevatorLoad, factorValue, moodReport } from './mood';
+import { builtCount, occupiedCount, roomCount, tenantCount, towerOf, unitsOf, waitsFor } from './queries';
 import type { GameState, UnitKind } from './types';
 
-export type Feature = 'inspector' | 'speed' | 'previewFace' | 'previewTags' | 'noiseView' | 'moodView' | 'rentDial' | 'counter';
+export type Feature = 'inspector' | 'speed' | 'previewFace' | 'previewTags' | 'noiseView' | 'moodView' | 'rentDial' | 'counter' | 'cars';
 
 export interface Step {
   id: string;
@@ -30,6 +30,12 @@ const MIN_GAP = 120;
 function hasNoisyHome(state: GameState): boolean {
   const units = unitsOf(state);
   return units.some((u) => u.kind === 'apartment' && factorValue(moodReport(units, u), 'quiet') <= -T.noisyAt);
+}
+
+function hasPoorAccess(state: GameState): boolean {
+  const units = unitsOf(state);
+  const waits = waitsFor(state);
+  return units.some((u) => u.tenant && factorValue(moodReport(units, u, waits), 'access') <= 0);
 }
 
 export const STEPS: Step[] = [
@@ -71,17 +77,33 @@ export const STEPS: Step[] = [
     after: 'cafe',
     fallbackHours: PATIENCE,
     trigger: (s) => unitsOf(s).some((u) => u.floor >= 3 && u.kind !== 'elevator'),
-    grant: 20_000,
+    grant: 30_000,
     kinds: ['elevator'],
   },
   {
     id: 'restaurant',
     after: 'elevator',
     fallbackHours: PATIENCE,
-    trigger: (s) => tenantCount(s) >= 8 && elevatorTop(unitsOf(s)) >= 5,
-    grant: 45_000,
+    trigger: (s) => tenantCount(s) >= 6 && elevatorTop(unitsOf(s)) >= 4,
+    grant: 90_000,
     kinds: ['restaurant'],
     features: ['previewTags'],
+  },
+  {
+    // Extra elevator cars arrive just before the first car fills up, and bring the queues with them.
+    id: 'cars',
+    after: 'restaurant',
+    trigger: (s) => elevatorLoad(unitsOf(s)) >= T.carCapacity - 2,
+    grant: 30_000,
+    features: ['cars'],
+  },
+  {
+    id: 'stairs',
+    after: 'cars',
+    fallbackHours: 24,
+    trigger: (s) => towerOf(s).cars >= 2 && hasPoorAccess(s),
+    grant: 6_000,
+    kinds: ['stairs'],
   },
   { id: 'noise', after: 'restaurant', fallbackHours: PATIENCE, trigger: hasNoisyHome, features: ['noiseView'] },
   {
@@ -96,8 +118,8 @@ export const STEPS: Step[] = [
     id: 'gym',
     after: 'garden',
     fallbackHours: PATIENCE,
-    trigger: (s) => tenantCount(s) >= 12,
-    grant: 35_000,
+    trigger: (s) => tenantCount(s) >= 9,
+    grant: 70_000,
     kinds: ['gym'],
   },
   { id: 'moodView', after: 'inspector', trigger: (s) => roomCount(s) >= 15 || dayOf(s.minute) >= 4, features: ['moodView'] },

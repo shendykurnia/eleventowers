@@ -2,6 +2,7 @@
 
 import { inWindow } from './clock';
 import { DEFS, RENT, TUNING as T } from './defs';
+import { longWaits } from './mood';
 import type { GameState, Tower, Unit, UnitDef, UnitKind } from './types';
 
 export function towerOf(state: GameState): Tower {
@@ -14,6 +15,14 @@ export function unitsOf(state: GameState): Unit[] {
 
 export function findUnit(state: GameState, id: number | null): Unit | undefined {
   return id === null ? undefined : unitsOf(state).find((u) => u.id === id);
+}
+
+/**
+ * Access being lost to elevator queues right now, or in an imagined layout. It stays at
+ * zero until extra cars can be bought, so the player never meets a problem before its fix.
+ */
+export function waitsFor(state: GameState, units: readonly Unit[] = unitsOf(state)): number {
+  return 'cars' in state.unlocked ? longWaits(units, towerOf(state).cars) : 0;
 }
 
 export function needsTenant(kind: UnitKind): boolean {

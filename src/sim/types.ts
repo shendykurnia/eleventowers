@@ -8,7 +8,8 @@ export type UnitKind =
   | 'cafe'
   | 'restaurant'
   | 'gym'
-  | 'garden';
+  | 'garden'
+  | 'stairs';
 
 /** What a unit is for. Drives which rules apply to it. */
 export type UnitRole = 'fixed' | 'service' | 'home' | 'work' | 'business' | 'amenity';
@@ -95,6 +96,8 @@ export interface Tower {
   units: Unit[];
   nextId: number;
   toppedOut: boolean;
+  /** Elevator cars sharing the shaft. The first comes with it. */
+  cars: number;
 }
 
 export type GameEvent =

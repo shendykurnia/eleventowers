@@ -637,6 +637,7 @@ button:focus-visible {
     order: 1;
   }
 
+  .top .fitBtn,
   .top .menuBtn {
     order: 2;
   }
@@ -664,6 +665,13 @@ button:focus-visible {
   .top .views {
     order: 7;
   }
+}
+
+.carBtns {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  justify-content: flex-end;
 }
 
 /* Watch mode: the tray shows what the bot has, but only the bot can use it. */

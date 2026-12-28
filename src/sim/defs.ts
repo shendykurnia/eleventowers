@@ -33,7 +33,7 @@ export const DEFS: Record<UnitKind, UnitDef> = {
     role: 'home',
     width: 2,
     cost: 20_000,
-    income: 8_000,
+    income: 4_000,
     upkeep: 0,
     open: [],
     likes: 'Quiet evenings, a view, food close by.',
@@ -44,7 +44,7 @@ export const DEFS: Record<UnitKind, UnitDef> = {
     role: 'work',
     width: 3,
     cost: 36_000,
-    income: 13_000,
+    income: 6_000,
     upkeep: 0,
     open: [],
     likes: 'Low floors by the elevator. Empty at night.',
@@ -55,7 +55,7 @@ export const DEFS: Record<UnitKind, UnitDef> = {
     role: 'business',
     width: 2,
     cost: 30_000,
-    income: 10_000,
+    income: 5_000,
     upkeep: 0,
     open: [{ from: 7, to: 18 }],
     likes: 'Offices within 3 floors, a spot by the elevator.',
@@ -67,7 +67,7 @@ export const DEFS: Record<UnitKind, UnitDef> = {
     role: 'business',
     width: 4,
     cost: 90_000,
-    income: 30_000,
+    income: 12_000,
     upkeep: 0,
     open: [
       { from: 12, to: 14 },
@@ -82,7 +82,7 @@ export const DEFS: Record<UnitKind, UnitDef> = {
     role: 'business',
     width: 4,
     cost: 70_000,
-    income: 20_000,
+    income: 8_000,
     upkeep: 0,
     open: [{ from: 6, to: 22 }],
     likes: 'Homes and offices within 3 floors. Loud.',
@@ -99,10 +99,21 @@ export const DEFS: Record<UnitKind, UnitDef> = {
     open: [],
     likes: 'Blocks noise passing through. Homes love one nearby.',
   },
+  stairs: {
+    kind: 'stairs',
+    name: 'Stairs',
+    role: 'service',
+    width: 1,
+    cost: 6_000,
+    income: 0,
+    upkeep: 0,
+    open: [],
+    likes: 'Fits a spare cell. Rooms within 2 cells like the shortcut.',
+  },
 };
 
 /** The order units appear in the build tray. */
-export const BUILD_ORDER: UnitKind[] = ['apartment', 'office', 'cafe', 'elevator', 'restaurant', 'garden', 'gym'];
+export const BUILD_ORDER: UnitKind[] = ['apartment', 'office', 'cafe', 'elevator', 'restaurant', 'garden', 'gym', 'stairs'];
 
 export const RENT: Record<RentLevel, { income: number; mood: number; label: string }> = {
   low: { income: 0.8, mood: 8, label: 'Low' },
@@ -133,7 +144,7 @@ export const TUNING = {
   moodDrift: 0.34,
   /** Income scales with mood / 50, kept inside these limits. */
   incomeMin: 0.5,
-  incomeMax: 1.6,
+  incomeMax: 1.3,
 
   /** At midnight, a tenant below this mood gives notice. */
   noticeBelow: 35,
@@ -165,6 +176,18 @@ export const TUNING = {
   accessOfficeWeight: 2,
   /** From this floor up, rooms can only be built where the elevator reaches. */
   elevatorNeededFrom: 4,
+
+  // Elevator cars: each one serves this many rooms comfortably. Past that, everyone waits.
+  carCapacity: 14,
+  carMax: 3,
+  carCost: 30_000,
+  carUpkeep: 2_000,
+  /** Access lost per room over capacity, on every elevator floor, up to this much. */
+  longWaitMax: 5,
+
+  // Stairs: a short cut for the rooms close to them, on their floor and the one below.
+  stairsBonus: 3,
+  stairsReach: 2,
 
   // Nearby
   reach: 3,

@@ -119,16 +119,44 @@ function viewFactor(u: Unit): MoodFactor {
   };
 }
 
-function accessFactor(units: readonly Unit[], u: Unit): MoodFactor {
+/** Rooms the elevator has to serve: homes, offices and businesses on the floors it reaches. */
+export function elevatorLoad(units: readonly Unit[]): number {
+  let load = 0;
+  for (const u of units) {
+    const role = DEFS[u.kind].role;
+    if ((role === 'home' || role === 'work' || role === 'business') && hasElevator(units, u.floor)) load += 1;
+  }
+  return load;
+}
+
+/** Access everyone on an elevator floor loses to queues: one point per room over what the cars can carry. */
+export function longWaits(units: readonly Unit[], cars: number): number {
+  return Math.max(0, Math.min(T.longWaitMax, elevatorLoad(units) - T.carCapacity * cars));
+}
+
+/** A staircase close enough to be a short cut: on this floor, or coming up to the one above. */
+export function stairsNear(units: readonly Unit[], u: Unit): Unit | undefined {
+  return units.find(
+    (s) => s.kind === 'stairs' && (s.floor === u.floor || s.floor === u.floor + 1) && gap(s.col, rightOf(s), u.col, rightOf(u)) <= T.stairsReach,
+  );
+}
+
+function accessFactor(units: readonly Unit[], u: Unit, waits: number): MoodFactor {
   const weight = DEFS[u.kind].role === 'work' ? T.accessOfficeWeight : 1;
+  const stairs = stairsNear(units, u);
+  const sources = stairs ? [{ id: stairs.id, value: T.stairsBonus * weight, label: 'stairs' }] : [];
+  const extra = stairs ? T.stairsBonus : 0;
+  const close = stairs ? ', stairs close by' : '';
   if (!hasElevator(units, u.floor)) {
-    const value = T.accessStairs[u.floor] ?? T.accessMin;
-    return { key: 'access', label: 'Access', detail: `Floor ${u.floor} by stairs`, value: value * weight, sources: [] };
+    const value = (T.accessStairs[u.floor] ?? T.accessMin) + extra;
+    return { key: 'access', label: 'Access', detail: `Floor ${u.floor} by stairs${close}`, value: value * weight, sources };
   }
   const cells = gap(u.col, rightOf(u), SHAFT_COL, SHAFT_COL + 1);
-  const value = Math.max(T.accessMin, Math.round(T.accessBase - T.accessPerFloor * (u.floor - 1) - T.accessPerCell * cells));
+  const base = Math.max(T.accessMin, Math.round(T.accessBase - T.accessPerFloor * (u.floor - 1) - T.accessPerCell * cells));
+  const value = base - waits + extra;
   const detail = cells === 0 ? 'right by the elevator' : `${plural(cells, 'cell')} from the elevator`;
-  return { key: 'access', label: 'Access', detail: `Floor ${u.floor}, ${detail}`, value: value * weight, sources: [] };
+  const slow = waits > 0 ? ', long waits' : '';
+  return { key: 'access', label: 'Access', detail: `Floor ${u.floor}, ${detail}${slow}${close}`, value: value * weight, sources };
 }
 
 function nearbyFactor(units: readonly Unit[], u: Unit): MoodFactor {
@@ -217,15 +245,19 @@ function businessFactors(units: readonly Unit[], u: Unit): { base: number; facto
   };
 }
 
-/** The mood a unit is heading toward in this layout. Null for units that have no feelings. */
-export function moodReport(units: readonly Unit[], u: Unit): MoodReport | null {
+/**
+ * The mood a unit is heading toward in this layout. Null for units that have no feelings.
+ * `waits` is the Access lost to elevator queues (see longWaits); it depends on how many cars
+ * the tower has, which the layout alone does not say.
+ */
+export function moodReport(units: readonly Unit[], u: Unit, waits = 0): MoodReport | null {
   const role = DEFS[u.kind].role;
   let base = 50;
   let factors: MoodFactor[];
   if (role === 'home') {
-    factors = [quietFactor(units, u), viewFactor(u), accessFactor(units, u), nearbyFactor(units, u), rentFactor(u)];
+    factors = [quietFactor(units, u), viewFactor(u), accessFactor(units, u, waits), nearbyFactor(units, u), rentFactor(u)];
   } else if (role === 'work') {
-    factors = [quietFactor(units, u), accessFactor(units, u), nearbyFactor(units, u), rentFactor(u)];
+    factors = [quietFactor(units, u), accessFactor(units, u, waits), nearbyFactor(units, u), rentFactor(u)];
   } else if (role === 'business') {
     const b = businessFactors(units, u);
     base = b.base;
@@ -237,10 +269,10 @@ export function moodReport(units: readonly Unit[], u: Unit): MoodReport | null {
   return { base, factors, total: Math.max(0, Math.min(100, Math.round(base + sum))) };
 }
 
-export function allReports(units: readonly Unit[]): Map<number, MoodReport> {
+export function allReports(units: readonly Unit[], waits = 0): Map<number, MoodReport> {
   const map = new Map<number, MoodReport>();
   for (const u of units) {
-    const r = moodReport(units, u);
+    const r = moodReport(units, u, waits);
     if (r) map.set(u.id, r);
   }
   return map;

@@ -2,12 +2,12 @@
 // It shows only what has been unlocked so far, so the first screen stays almost empty.
 
 import { clockText, dayOf } from '../sim/clock';
-import { BUILD_ORDER, DEFS, RENT } from '../sim/defs';
-import { moveCost, refundFor } from '../sim/game';
+import { BUILD_ORDER, DEFS, RENT, TUNING } from '../sim/defs';
+import { carRefund, moveCost, refundFor } from '../sim/game';
 import { canRemove, unitLabel } from '../sim/grid';
-import { faceOf, type Face } from '../sim/mood';
+import { elevatorLoad, faceOf, type Face } from '../sim/mood';
 import { hasFeature, kindUnlocked } from '../sim/onboarding';
-import { builtCount, dailyIncome, needsTenant, unitsOf } from '../sim/queries';
+import { builtCount, dailyIncome, needsTenant, towerOf, unitsOf, waitsFor } from '../sim/queries';
 import type { GameState, MoodReport, PlaceCheck, RentLevel, Unit, UnitKind } from '../sim/types';
 import { UNIT_COLOR, type Insets, type Overlay } from '../render/towerView';
 import { esc, hex, money, short, signed } from './format';
@@ -31,6 +31,8 @@ export interface UiModel {
   confirmReset: boolean;
   musicOn: boolean;
   sfxOn: boolean;
+  /** The camera has been zoomed or moved, so offer the way back. */
+  zoomed: boolean;
   /** Whether the speed buttons show. While watching, this follows the player's own game. */
   speedShown: boolean;
   /** Set while a bot is playing a game of its own for the player to watch. */
@@ -41,6 +43,7 @@ export type Act = (name: string, arg: string) => void;
 
 const PAUSE = '<svg width="12" height="12" viewBox="0 0 12 12" aria-hidden="true"><rect x="2" y="1.5" width="3" height="9" rx="1" fill="currentColor"/><rect x="7" y="1.5" width="3" height="9" rx="1" fill="currentColor"/></svg>';
 const DOTS = '<svg width="16" height="16" viewBox="0 0 16 16" aria-hidden="true"><circle cx="3" cy="8" r="1.6" fill="currentColor"/><circle cx="8" cy="8" r="1.6" fill="currentColor"/><circle cx="13" cy="8" r="1.6" fill="currentColor"/></svg>';
+const FIT = '<svg width="16" height="16" viewBox="0 0 16 16" aria-hidden="true"><path d="M2 6V2h4M10 2h4v4M14 10v4h-4M6 14H2v-4" stroke="currentColor" stroke-width="1.8" fill="none" stroke-linecap="round" stroke-linejoin="round"/></svg>';
 const CLOSE = '<svg width="14" height="14" viewBox="0 0 14 14" aria-hidden="true"><path d="M3 3l8 8M11 3l-8 8" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg>';
 
 function faceSvg(face: Face, size = 26): string {
@@ -148,6 +151,7 @@ export class Ui {
       views.push(`<button id="view-${v}" data-act="view" data-arg="${v}" class="${m.overlay === v ? 'on' : ''}" aria-pressed="${m.overlay === v}">${capital(v)}</button>`);
     }
     if (views.length) parts.push(`<div class="seg views">${views.join('')}</div>`);
+    if (m.zoomed) parts.push(`<button class="chip icon fitBtn" data-act="fit" aria-label="Show the whole tower" title="Show the whole tower">${FIT}</button>`);
     parts.push(`<button class="chip icon menuBtn" data-act="menu" aria-label="Menu" aria-expanded="${m.menuOpen}">${DOTS}</button>`);
     if (m.menuOpen) {
       parts.push(
@@ -235,7 +239,12 @@ export class Ui {
     const vacant = needsTenant(u.kind) && !u.tenant;
     const mood = report ? (vacant ? report.total : Math.round(u.mood)) : null;
     const face = mood === null ? null : faceOf(mood);
-    const title = u.kind === 'elevator' ? `Elevator, floor ${u.floor}` : `${def.name} ${unitLabel(units, u)}`;
+    const title =
+      u.kind === 'elevator'
+        ? `Elevator, floor ${u.floor}`
+        : u.kind === 'stairs'
+          ? `Stairs, floor ${u.floor - 1} to ${u.floor}`
+          : `${def.name} ${unitLabel(units, u)}`;
     let sub = def.likes;
     if (needsTenant(u.kind)) {
       if (u.tenant) sub = `${u.tenant.name} · here since day ${u.tenant.sinceDay}`;
@@ -265,6 +274,19 @@ export class Ui {
       parts.push(`<div class="earn">${earning > 0 ? `Earning <b>${money(earning)}</b> a day` : 'Earning nothing while empty'}</div>`);
     } else if (def.upkeep > 0) {
       parts.push(`<div class="earn">Costs <b>${money(def.upkeep)}</b> a day to run</div>`);
+    }
+
+    if (u.kind === 'elevator' && hasFeature(s, 'cars')) {
+      // How busy the shaft is, and the one thing that fixes it.
+      const cars = towerOf(s).cars;
+      const waits = waitsFor(s);
+      parts.push(`<div class="earn">Serving <b>${elevatorLoad(units)}</b> rooms · comfortable up to <b>${TUNING.carCapacity * cars}</b></div>`);
+      if (waits > 0) parts.push(`<div class="warn">Long waits: ${signed(-waits)} Access on elevator floors</div>`);
+      const full = cars >= TUNING.carMax;
+      const add = `<button class="btn" data-act="addCar" ${full || s.cash < TUNING.carCost ? 'disabled' : ''}>${full ? 'Shaft is full' : `Add a car · ${short(TUNING.carCost)}`}</button>`;
+      const remove = cars > 1 ? `<button class="btn" data-act="removeCar">Remove a car · +${short(carRefund())}</button>` : '';
+      parts.push(`<div class="rentRow"><span class="muted">${cars} ${cars === 1 ? 'car' : 'cars'}</span><div class="carBtns">${add}${remove}</div></div>`);
+      if (cars > 1) parts.push(`<div class="muted small">Extra cars cost ${money(TUNING.carUpkeep)} a day each</div>`);
     }
 
     if (needsTenant(u.kind) && hasFeature(s, 'rentDial')) {

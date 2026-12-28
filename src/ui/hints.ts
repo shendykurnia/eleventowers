@@ -4,7 +4,7 @@
 import { TUNING } from '../sim/defs';
 import { elevatorTop, SHAFT_COL } from '../sim/grid';
 import { factorValue, moodReport } from '../sim/mood';
-import { builtCount, unitsOf } from '../sim/queries';
+import { builtCount, towerOf, unitsOf } from '../sim/queries';
 import type { GameState, Unit, UnitKind } from '../sim/types';
 import type { Overlay, Slot } from '../render/towerView';
 
@@ -115,6 +115,15 @@ export const HINTS: Record<string, HintDef> = {
   },
   garden: { id: 'garden', text: 'New: Sky garden. Blocks noise, homes love it', anchor: 'build:garden', ttl: 12, done: built('garden') },
   gym: { id: 'gym', text: 'New: Gym. Wants crowds nearby, loud all day', anchor: 'build:gym', ttl: 12, done: built('gym') },
+  cars: {
+    id: 'cars',
+    text: 'The elevator is getting busy. Tap it to add a second car.',
+    anchor: 'line',
+    ttl: 16,
+    done: (c) => towerOf(c.state).cars > 1 || unitsOf(c.state).some((u) => u.id === c.selectedId && u.kind === 'elevator'),
+    pulse: () => ({ floor: 1, col: SHAFT_COL, width: 1 }),
+  },
+  stairs: { id: 'stairs', text: 'Got a spare cell? Stairs cheer up the far rooms.', anchor: 'build:stairs', ttl: 12, done: built('stairs') },
   moodView: { id: 'moodView', text: "See the whole tower's mood at once", anchor: 'view:mood', ttl: 12, done: (c) => c.overlay === 'mood' },
   rentDial: {
     id: 'rentDial',
@@ -137,6 +146,8 @@ export const STEP_HINTS: Record<string, string[]> = {
   restaurant: ['restaurant'],
   noise: ['cantSleep', 'noiseView'],
   garden: ['garden'],
+  cars: ['cars'],
+  stairs: ['stairs'],
   gym: ['gym'],
   moodView: ['moodView'],
   rentDial: ['rentDial'],

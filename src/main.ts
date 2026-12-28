@@ -4,11 +4,11 @@ import './styles.css';
 import { applyAction, chooseAction, type BotAction } from './sim/bot';
 import { hourOf } from './sim/clock';
 import { DEFS, TUNING } from './sim/defs';
-import { advance, canMove, createGame, demolish, move, moveCost, place, setRent } from './sim/game';
-import { canPlace, COLS, MAX_FLOORS, SHAFT_COL, suggestSpot, unitAt } from './sim/grid';
+import { addCar, advance, canMove, createGame, demolish, move, moveCost, place, removeCar, setRent } from './sim/game';
+import { canPlace, COLS, elevatorTop, MAX_FLOORS, SHAFT_COL, suggestSpot, unitAt } from './sim/grid';
 import { allReports, factorValue, moodReport } from './sim/mood';
 import { hasFeature, isUnlocked } from './sim/onboarding';
-import { builtCount, findUnit, unitsOf } from './sim/queries';
+import { builtCount, findUnit, unitsOf, waitsFor } from './sim/queries';
 import { clearSave, loadGame, saveGame, type KeyValueStore } from './sim/save';
 import type { GameState, MoodReport, PlaceCheck, RentLevel, Unit, UnitKind } from './sim/types';
 import { TowerView, type Cell, type Overlay, type PointPhase, type Slot, type TagView } from './render/towerView';
@@ -38,6 +38,8 @@ const NEW_IN_DEMO: Record<string, string> = {
   restaurant: 'New: Restaurant',
   noise: 'New: Noise view',
   garden: 'New: Sky garden',
+  cars: 'New: Extra elevator cars',
+  stairs: 'New: Stairs',
   gym: 'New: Gym',
   moodView: 'New: Mood view',
   rentDial: 'New: Rent dial',
@@ -82,6 +84,7 @@ async function start(): Promise<void> {
   let hints = new HintQueue();
   let hint: HintDef | null = null;
   let dirty = true;
+  let wasZoomed = false;
   let lastHour = -1;
   let lastSave = 0;
   let now = 0;
@@ -266,6 +269,8 @@ async function start(): Promise<void> {
       kind = action.kind;
       selectedId = action.id;
       ghost = { floor: action.floor, col: action.col };
+    } else if (action.type === 'car') {
+      selectedId = unitAt(units(), 1, SHAFT_COL)?.id ?? null;
     } else {
       selectedId = action.id;
     }
@@ -273,7 +278,10 @@ async function start(): Promise<void> {
 
   function botCommit(action: BotAction): void {
     const done = applyAction(state, action);
-    if (done && action.type === 'rent') {
+    if (done && action.type === 'car') {
+      view.floatText({ floor: 1, col: SHAFT_COL, width: 1 }, 'New car');
+      sound.play('place');
+    } else if (done && action.type === 'rent') {
       const unit = findUnit(state, action.id);
       if (unit) view.floatText(slotOf(unit), action.level === 'high' ? 'Rent up' : action.level === 'low' ? 'Rent down' : 'Rent normal');
       sound.play('tap');
@@ -319,10 +327,10 @@ async function start(): Promise<void> {
   function act(name: string, arg: string): void {
     dirty = true;
     // While watching, the tower belongs to the bot: only the viewer's own controls work.
-    if (own && !['menu', 'music', 'sfx', 'speed', 'view', 'watch', 'unwatch'].includes(name)) return;
+    if (own && !['menu', 'music', 'sfx', 'speed', 'view', 'fit', 'watch', 'unwatch'].includes(name)) return;
     if (!['menu', 'reset', 'music', 'sfx'].includes(name)) menuOpen = false;
     // Placing, undoing and demolishing have their own sounds; everything else gets a soft tick.
-    if (!['place', 'undo', 'demolish', 'sfx'].includes(name)) sound.play('tap');
+    if (!['place', 'undo', 'demolish', 'sfx', 'addCar', 'removeCar'].includes(name)) sound.play('tap');
     switch (name) {
       case 'pick':
         pick(arg as UnitKind);
@@ -389,9 +397,24 @@ async function start(): Promise<void> {
       case 'rent':
         if (selectedId !== null) setRent(state, selectedId, arg as RentLevel);
         break;
+      case 'addCar':
+        sound.play(addCar(state).ok ? 'place' : 'deny');
+        break;
+      case 'removeCar': {
+        const result = removeCar(state);
+        if (result.ok) {
+          sound.play('demolish');
+          const unit = selected();
+          if (unit) view.floatText(slotOf(unit), `+${short(result.refund ?? 0)}`);
+        }
+        break;
+      }
       case 'menu':
         menuOpen = !menuOpen;
         confirmResetUntil = 0;
+        break;
+      case 'fit':
+        view.resetView();
         break;
       case 'watch':
         startWatch();
@@ -506,7 +529,8 @@ async function start(): Promise<void> {
 
   function refresh(): void {
     const all = units();
-    const reports = allReports(all);
+    const waits = waitsFor(state);
+    const reports = allReports(all, waits);
     const tags: TagView[] = [];
     const noiseKnown = isUnlocked(state, 'noise');
 
@@ -526,16 +550,23 @@ async function start(): Promise<void> {
     let preview: MoodReport | null = null;
 
     if (dream) {
-      preview = moodReport(dream.units, dream.unit);
+      const waitsAfter = waitsFor(state, dream.units);
+      preview = moodReport(dream.units, dream.unit, waitsAfter);
       if (hasFeature(state, 'previewTags')) {
         // How each neighbour's mood would shift if this went here.
         for (const u of all) {
           if (u.id === dream.unit.id) continue;
           const before = reports.get(u.id);
-          const after = moodReport(dream.units, u);
+          // Queues are held still here, so each tag shows only what the new room itself does to that neighbour.
+          const after = moodReport(dream.units, u, waits);
           if (!before || !after) continue;
           const delta = after.total - before.total;
-          if (delta !== 0) tags.push({ ...slotOf(u), text: signed(delta), tone: delta > 0 ? 'good' : 'bad' });
+          if (delta !== 0) tags.push({ ...slotOf(u), text: `${dream.unit.kind === 'stairs' ? 'Stairs ' : ''}${signed(delta)}`, tone: delta > 0 ? 'good' : 'bad' });
+        }
+        // One tag on the elevator says what it does to everybody's wait.
+        if (waitsAfter !== waits) {
+          const worse = waitsAfter > waits;
+          tags.push({ floor: elevatorTop(all), col: SHAFT_COL, width: 1, text: `Long waits ${signed(waits - waitsAfter)}`, tone: worse ? 'bad' : 'good' });
         }
       }
     } else if (sel) {
@@ -566,6 +597,7 @@ async function start(): Promise<void> {
       tags,
       pulses: pulse && mode === 'idle' ? [pulse] : [],
       speed,
+      cars: state.towers[0].cars,
       flag: state.towers[0].toppedOut,
     });
     ui.render({
@@ -584,6 +616,7 @@ async function start(): Promise<void> {
       confirmReset: now < confirmResetUntil,
       musicOn: sound.musicOn,
       sfxOn: sound.sfxOn,
+      zoomed: view.zoomed,
       speedShown: speedShown(),
       watch: own ? { say: bot.say, done: bot.done } : null,
     });
@@ -629,6 +662,11 @@ async function start(): Promise<void> {
         hint = nextHint;
         dirty = true;
       }
+    }
+
+    if (view.zoomed !== wasZoomed) {
+      wasZoomed = view.zoomed;
+      dirty = true;
     }
 
     const hour = hourOf(state.minute);
