@@ -140,4 +140,6 @@ export interface PlaceCheck {
   ok: boolean;
   /** Player-facing reason when not ok. */
   reason?: string;
+  /** Units that stand in the way: the rooms that would be left with no floor under them. */
+  blockers?: number[];
 }

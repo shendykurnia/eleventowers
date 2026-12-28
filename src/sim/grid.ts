@@ -61,14 +61,32 @@ export function isFloor(units: readonly Unit[], floor: number, col: number): boo
   return !!span && col >= span.left && col < span.right;
 }
 
+/** The rooms with no floor under some part of them. */
+export function hanging(units: readonly Unit[]): Unit[] {
+  return units.filter((u) => {
+    if (u.floor <= LOBBY_FLOOR || u.kind === 'elevator') return false;
+    const span = floorSpan(units, u.floor - 1);
+    return !span || u.col < span.left || rightOf(u) > span.right;
+  });
+}
+
 /** Does every room have floor under all of it? Used to refuse changes that would leave something hanging. */
 export function allStand(units: readonly Unit[]): boolean {
-  for (const u of units) {
-    if (u.floor <= LOBBY_FLOOR || u.kind === 'elevator') continue;
-    const span = floorSpan(units, u.floor - 1);
-    if (!span || u.col < span.left || rightOf(u) > span.right) return false;
-  }
-  return true;
+  return hanging(units).length === 0;
+}
+
+/**
+ * Refuses a change that would leave rooms in the air, and says which ones. A floor only
+ * reaches as far as its outermost room, so taking that room away takes the hallway with it.
+ */
+export function leftHanging(after: readonly Unit[]): PlaceCheck | null {
+  const left = hanging(after).sort((a, b) => a.floor - b.floor);
+  if (left.length === 0) return null;
+  // Only the lowest storey is named: what is above it follows once that is dealt with.
+  const first = left.filter((u) => u.floor === left[0].floor);
+  const what = first.length === 1 ? `The ${DEFS[first[0].kind].name.toLowerCase()}` : `${first.length} rooms`;
+  const reason = `${what} on floor ${first[0].floor} would be left hanging. Move ${first.length === 1 ? 'it' : 'them'} first.`;
+  return { ok: false, reason, blockers: left.map((u) => u.id) };
 }
 
 export function hasElevator(units: readonly Unit[], floor: number): boolean {
@@ -123,8 +141,7 @@ export function canRemove(units: readonly Unit[], unit: Unit): PlaceCheck {
       return { ok: false, reason: 'Rooms on this floor still need it.' };
     }
   }
-  if (!allStand(units.filter((u) => u.id !== unit.id))) return { ok: false, reason: 'Clear what is above it first.' };
-  return { ok: true };
+  return leftHanging(units.filter((u) => u.id !== unit.id)) ?? { ok: true };
 }
 
 /** Floor plus a letter by position, e.g. "10D". */

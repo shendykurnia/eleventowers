@@ -2,7 +2,7 @@
 
 import { dayOf, hourOf, MIN_PER_HOUR } from './clock';
 import { DEFS, TUNING as T } from './defs';
-import { allStand, canPlace, canRemove, LOBBY_FLOOR, SHAFT_COL } from './grid';
+import { canPlace, canRemove, leftHanging, LOBBY_FLOOR, SHAFT_COL } from './grid';
 import { allReports, moodReport } from './mood';
 import { checkOnboarding, cheapestCost, hasFeature, kindUnlocked } from './onboarding';
 import { hourlyIncome, needsTenant, towerOf, waitsFor } from './queries';
@@ -113,8 +113,7 @@ export function canMove(units: readonly Unit[], unit: Unit, floor: number, col: 
   if (!fits.ok) return fits;
   // Nothing may be left hanging where it used to be.
   const after = units.map((u) => (u.id === unit.id ? { ...u, floor, col } : u));
-  if (!allStand(after)) return { ok: false, reason: 'Something above still rests on it.' };
-  return { ok: true };
+  return leftHanging(after) ?? { ok: true };
 }
 
 export function move(state: GameState, id: number, floor: number, col: number): ActionResult {

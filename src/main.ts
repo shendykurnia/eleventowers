@@ -569,6 +569,9 @@ async function start(): Promise<void> {
           tags.push({ floor: elevatorTop(all), col: SHAFT_COL, width: 1, text: `Long waits ${signed(waits - waitsAfter)}`, tone: worse ? 'bad' : 'good' });
         }
       }
+    } else if (check?.blockers) {
+      // It cannot leave its spot: point at the rooms that would lose their floor.
+      for (const u of all) if (check.blockers.includes(u.id)) tags.push({ ...slotOf(u), text: 'Hangs', tone: 'bad' });
     } else if (sel) {
       // Point at what is helping or hurting the selected unit.
       const best = new Map<number, { value: number; label: string }>();

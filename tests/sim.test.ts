@@ -265,6 +265,40 @@ describe('economy', () => {
   });
 });
 
+describe('what holds a floor up', () => {
+  /** The tower from a player's report: a left wing two storeys high, and a tall right side. */
+  function reported(): { state: GameState; low: Unit; cafe: Unit; home: Unit } {
+    const state = createGame();
+    for (let f = 2; f <= 10; f++) add(state, 'elevator', f, SHAFT_COL);
+    const low = add(state, 'apartment', 2, 0);
+    const cafe = add(state, 'cafe', 3, 0);
+    const home = add(state, 'apartment', 3, 2);
+    for (const f of [2, 3, 4, 5]) add(state, 'apartment', f, 9);
+    add(state, 'office', 6, 8);
+    add(state, 'garden', 7, 7);
+    add(state, 'restaurant', 8, 7);
+    return { state, low, cafe, home };
+  }
+
+  it('a room that nothing stands on can move away', () => {
+    const { state, home, cafe } = reported();
+    expect(canMove(unitsOf(state), home, 9, 9).ok).toBe(true);
+    expect(canMove(unitsOf(state), cafe, 9, 9).ok).toBe(true);
+  });
+
+  it('says which rooms would be left hanging, not just that something is', () => {
+    const { state, low, cafe, home } = reported();
+    const check = canMove(unitsOf(state), low, 9, 9);
+    expect(check.ok).toBe(false);
+    expect(check.reason).toBe('2 rooms on floor 3 would be left hanging. Move them first.');
+    expect(check.blockers?.sort()).toEqual([cafe.id, home.id].sort());
+    // With only the café above, it is named.
+    const fewer = unitsOf(state).filter((u) => u.id !== home.id);
+    expect(canMove(fewer, low, 9, 9).reason).toBe('The café on floor 3 would be left hanging. Move it first.');
+    expect(canRemove(fewer, low).reason).toBe('The café on floor 3 would be left hanging. Move it first.');
+  });
+});
+
 describe('stairs', () => {
   const access = (state: GameState, unit: Unit) => factorValue(moodReport(unitsOf(state), unit), 'access');
 
