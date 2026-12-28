@@ -266,6 +266,11 @@ export class TowerView {
     else this.crowd.depart(unit);
   }
 
+  /** Empties the tower of people, for when a different game takes the stage. */
+  clearPeople(): void {
+    this.crowd = new Crowd();
+  }
+
   /** For checks while developing: how many people are doing what. */
   crowdSummary(): Record<string, number> {
     return this.crowd.summary();

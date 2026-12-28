@@ -1,6 +1,7 @@
 // Wires the simulation, the tower view and the UI together.
 
 import './styles.css';
+import { applyAction, chooseAction, type BotAction } from './sim/bot';
 import { hourOf } from './sim/clock';
 import { DEFS, TUNING } from './sim/defs';
 import { advance, canMove, createGame, demolish, move, moveCost, place, setRent } from './sim/game';
@@ -28,6 +29,22 @@ function openStore(): KeyValueStore {
 }
 
 const POOR = 'Not enough cash yet.';
+
+/** What the watch line says when the bot's game unlocks something. */
+const NEW_IN_DEMO: Record<string, string> = {
+  office: 'New: Office',
+  cafe: 'New: Café',
+  elevator: 'New: Elevator',
+  restaurant: 'New: Restaurant',
+  noise: 'New: Noise view',
+  garden: 'New: Sky garden',
+  gym: 'New: Gym',
+  moodView: 'New: Mood view',
+  rentDial: 'New: Rent dial',
+};
+
+/** Watch-mode pacing, in real seconds. The bot plays like someone thinking, not like a script. */
+const BOT = { firstMove: 2.5, show: 1.2, rest: 3, afterUnlock: 4, recheck: 1.5, lookAtNoise: 7 };
 
 function newSeed(): number {
   return (Date.now() % 2147483646) + 1;
@@ -68,6 +85,10 @@ async function start(): Promise<void> {
   let lastHour = -1;
   let lastSave = 0;
   let now = 0;
+
+  // Watch mode: a bot plays a game of its own. The player's game waits here, untouched and unsaved-over.
+  let own: { state: GameState; speed: number } | null = null;
+  const bot = { clock: 0, nextAt: 0, pending: null as BotAction | null, commitAt: 0, say: '', done: false, noiseOffAt: 0 };
 
   const view = new TowerView();
   await view.init(stage);
@@ -166,6 +187,8 @@ async function start(): Promise<void> {
       menuOpen = false;
       dirty = true;
     }
+    // While watching, taps on the tower do nothing; dragging and zooming still work.
+    if (own) return;
     if (mode !== 'idle' && kind) {
       if (!cell || phase === 'leave') return;
       const ignore = mode === 'move' ? (selectedId ?? -1) : -1;
@@ -189,10 +212,114 @@ async function start(): Promise<void> {
     }
   };
 
+  // ---------- watch mode ----------
+
+  /** Clears everything that belongs to whoever was playing a moment ago. */
+  function clearTable(): void {
+    overlay = 'none';
+    selectedId = null;
+    undo = null;
+    menuOpen = false;
+    confirmDemolishUntil = 0;
+    confirmResetUntil = 0;
+    hint = null;
+    lastHour = -1;
+    leaveMode();
+    view.clearPeople();
+  }
+
+  function startWatch(): void {
+    if (!own) {
+      saveGame(state, store);
+      own = { state, speed };
+    }
+    state = createGame(newSeed());
+    speed = 2;
+    Object.assign(bot, { clock: 0, nextAt: BOT.firstMove, pending: null, commitAt: 0, say: '', done: false, noiseOffAt: 0 });
+    clearTable();
+  }
+
+  function stopWatch(): void {
+    if (!own) return;
+    state = own.state;
+    speed = own.speed;
+    own = null;
+    clearTable();
+  }
+
+  /** Shows what the bot is about to do, the same way a player's choice shows. */
+  function botShow(action: BotAction): void {
+    bot.say = action.why;
+    if (action.type === 'wait') {
+      bot.nextAt = bot.clock + BOT.recheck;
+      return;
+    }
+    bot.pending = action;
+    bot.commitAt = bot.clock + BOT.show;
+    if (action.type === 'place') {
+      mode = 'build';
+      kind = action.kind;
+      selectedId = null;
+      ghost = { floor: action.floor, col: action.col };
+    } else if (action.type === 'move') {
+      mode = 'move';
+      kind = action.kind;
+      selectedId = action.id;
+      ghost = { floor: action.floor, col: action.col };
+    } else {
+      selectedId = action.id;
+    }
+  }
+
+  function botCommit(action: BotAction): void {
+    const done = applyAction(state, action);
+    if (done && action.type === 'rent') {
+      const unit = findUnit(state, action.id);
+      if (unit) view.floatText(slotOf(unit), action.level === 'high' ? 'Rent up' : action.level === 'low' ? 'Rent down' : 'Rent normal');
+      sound.play('tap');
+    } else if (done) {
+      sound.play('place');
+    }
+    bot.pending = null;
+    bot.nextAt = bot.clock + BOT.rest;
+    selectedId = null;
+    leaveMode();
+  }
+
+  /** One step of the bot, every frame. It stops with the clock, so pausing pauses it too. */
+  function botTick(dt: number): void {
+    if (speed === 0) return;
+    bot.clock += dt;
+    if (bot.noiseOffAt && bot.clock >= bot.noiseOffAt) {
+      bot.noiseOffAt = 0;
+      if (overlay === 'noise') overlay = 'none';
+      dirty = true;
+    }
+    if (bot.pending) {
+      if (bot.clock >= bot.commitAt) botCommit(bot.pending);
+      return;
+    }
+    if (bot.clock < bot.nextAt) return;
+    const action = chooseAction(state);
+    const was = bot.say + bot.done;
+    if (action) {
+      bot.done = false;
+      botShow(action);
+    } else {
+      // Nothing it wants to do. Once the tower has topped out, that is the end of the show.
+      bot.done = state.towers[0].toppedOut;
+      bot.say = '';
+      bot.nextAt = bot.clock + BOT.recheck;
+    }
+    if (bot.pending || was !== bot.say + bot.done) dirty = true;
+  }
+
   // ---------- buttons ----------
 
   function act(name: string, arg: string): void {
     dirty = true;
+    // While watching, the tower belongs to the bot: only the viewer's own controls work.
+    if (own && !['menu', 'music', 'sfx', 'speed', 'view', 'watch', 'unwatch'].includes(name)) return;
     if (!['menu', 'reset', 'music', 'sfx'].includes(name)) menuOpen = false;
     // Placing, undoing and demolishing have their own sounds; everything else gets a soft tick.
     if (!['place', 'undo', 'demolish', 'sfx'].includes(name)) sound.play('tap');
@@ -216,10 +343,11 @@ async function start(): Promise<void> {
         break;
       case 'speed':
         speed = Number(arg);
-        speedTouched = true;
+        if (!own) speedTouched = true;
         break;
       case 'view':
         overlay = overlay === arg ? 'none' : (arg as Overlay);
+        bot.noiseOffAt = 0;
         break;
       case 'close':
         selectedId = null;
@@ -265,6 +393,12 @@ async function start(): Promise<void> {
         menuOpen = !menuOpen;
         confirmResetUntil = 0;
         break;
+      case 'watch':
+        startWatch();
+        break;
+      case 'unwatch':
+        stopWatch();
+        break;
       case 'reset':
         if (now < confirmResetUntil) {
           clearSave(store);
@@ -288,21 +422,27 @@ async function start(): Promise<void> {
   window.addEventListener('keydown', (e) => {
     if (e.key === 'Escape') {
       if (menuOpen) menuOpen = false;
+      else if (own) return;
       else if (mode !== 'idle') leaveMode();
       else selectedId = null;
       dirty = true;
-    } else if (e.key === 'Enter' && mode !== 'idle') {
+    } else if (e.key === 'Enter' && mode !== 'idle' && !own) {
       commit();
-    } else if (hasFeature(state, 'speed') && (e.key === ' ' || ['1', '2', '3'].includes(e.key))) {
+    } else if (speedShown() && (e.key === ' ' || ['1', '2', '3'].includes(e.key))) {
       if (e.target instanceof HTMLButtonElement && e.key === ' ') return;
       e.preventDefault();
       speed = e.key === ' ' ? (speed === 0 ? 1 : 0) : Number(e.key);
-      speedTouched = true;
+      if (!own) speedTouched = true;
       dirty = true;
     }
   });
   window.addEventListener('resize', () => (dirty = true));
-  const save = () => saveGame(state, store);
+  // The bot's game is never saved. The player's was saved when watching began, and has not moved since.
+  const save = () => {
+    if (!own) saveGame(state, store);
+  };
+  /** A new player who has not met the speed buttons yet does not get them from the bot's game. */
+  const speedShown = () => hasFeature(own?.state ?? state, 'speed');
   window.addEventListener('pagehide', save);
   document.addEventListener('visibilitychange', () => {
     if (document.hidden) save();
@@ -331,6 +471,17 @@ async function start(): Promise<void> {
           if (e.type === 'moveout') view.tenants(unit, false);
         }
         sound.play(e.type);
+      } else if (e.type === 'unlock' && own) {
+        // In the bot's game an unlock is one quiet line, and the bot takes a moment before using it.
+        const line = NEW_IN_DEMO[e.step];
+        if (line) {
+          if (!bot.pending) bot.say = line;
+          bot.nextAt = Math.max(bot.nextAt, bot.clock + BOT.afterUnlock);
+        }
+        if (e.step === 'noise' && overlay === 'none') {
+          overlay = 'noise';
+          bot.noiseOffAt = bot.clock + BOT.lookAtNoise;
+        }
       } else if (e.type === 'unlock') {
         sound.play('unlock');
         if (e.grant > 0) {
@@ -343,7 +494,7 @@ async function start(): Promise<void> {
         ui.ribbon(`Day ${e.day} done: ${net >= 0 ? '+' : '-'}${short(Math.abs(net))}`);
         sound.play('day');
       } else if (e.type === 'toppedOut') {
-        ui.ribbon('Topped out at floor 11');
+        ui.ribbon(own ? 'The bot topped out at floor 11' : 'Topped out at floor 11');
         sound.play('topped', 0.3);
       }
     }
@@ -433,8 +584,10 @@ async function start(): Promise<void> {
       confirmReset: now < confirmResetUntil,
       musicOn: sound.musicOn,
       sfxOn: sound.sfxOn,
+      speedShown: speedShown(),
+      watch: own ? { say: bot.say, done: bot.done } : null,
     });
-    ui.setHint(hint);
+    ui.setHint(own ? null : hint);
     view.setInsets(ui.insets());
   }
 
@@ -442,15 +595,13 @@ async function start(): Promise<void> {
     return { state, buildKind: mode === 'build' ? kind : null, selectedId, overlay, speedTouched };
   }
 
-  let last = performance.now();
-  view.app.ticker.add(() => {
-    const t = performance.now();
-    const dt = Math.min(0.25, (t - last) / 1000);
-    last = t;
+  /** Everything that happens in one slice of real time. */
+  function frame(dt: number): void {
     now += dt;
 
     if (speed > 0) advance(state, dt * TUNING.minutesPerSecond * speed);
     drainEvents();
+    if (own) botTick(dt);
 
     if (selectedId !== null && !findUnit(state, selectedId)) {
       selectedId = null;
@@ -467,14 +618,17 @@ async function start(): Promise<void> {
       dirty = true;
     }
 
-    // Until the first home exists, keep one quiet pointer on screen.
-    if (hints.idle && builtCount(state, 'apartment') === 0) {
-      hints.enqueue(mode === 'build' ? 'placeHere' : 'buildFirst', state, true);
-    }
-    const nextHint = hints.update(now, hintContext());
-    if (nextHint !== hint) {
-      hint = nextHint;
-      dirty = true;
+    // Hints speak to the player, so they stay quiet while the bot plays.
+    if (!own) {
+      // Until the first home exists, keep one quiet pointer on screen.
+      if (hints.idle && builtCount(state, 'apartment') === 0) {
+        hints.enqueue(mode === 'build' ? 'placeHere' : 'buildFirst', state, true);
+      }
+      const nextHint = hints.update(now, hintContext());
+      if (nextHint !== hint) {
+        hint = nextHint;
+        dirty = true;
+      }
     }
 
     const hour = hourOf(state.minute);
@@ -496,6 +650,14 @@ async function start(): Promise<void> {
       lastSave = now;
       save();
     }
+  }
+
+  let last = performance.now();
+  view.app.ticker.add(() => {
+    const t = performance.now();
+    const dt = Math.min(0.25, (t - last) / 1000);
+    last = t;
+    frame(dt);
   });
 
   if (import.meta.env.DEV) {
@@ -510,6 +672,13 @@ async function start(): Promise<void> {
       },
       sound,
       people: () => view.crowdSummary(),
+      get watch() {
+        return own ? { ...bot, own: own.state } : null;
+      },
+      /** Runs the game forward as if this many real seconds had passed. */
+      step(seconds: number) {
+        for (let t = 0; t < seconds; t += 0.1) frame(0.1);
+      },
       cash(amount: number) {
         state.cash += amount;
         dirty = true;

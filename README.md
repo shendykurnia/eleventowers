@@ -27,6 +27,8 @@ npm run build    # type-check and production build
 
 Features unlock one at a time as you play (`src/sim/onboarding.ts`), each with a hint that never blocks (`src/ui/hints.ts`). The game saves to the browser; "Start over" is in the menu at the top right.
 
+"Watch a bot play" in the same menu starts a separate game played by a bot (`src/sim/bot.ts`), one action at a time through the normal rules. Your own tower is paused and never touched or saved over while you watch. The tests also run the bot through whole games, which checks that the game can be played to the top.
+
 ## Deploy
 
 Every push to `main` deploys to https://eleventowers.vercel.app through Vercel's GitHub connection. To deploy by hand instead:

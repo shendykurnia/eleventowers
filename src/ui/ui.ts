@@ -31,6 +31,10 @@ export interface UiModel {
   confirmReset: boolean;
   musicOn: boolean;
   sfxOn: boolean;
+  /** Whether the speed buttons show. While watching, this follows the player's own game. */
+  speedShown: boolean;
+  /** Set while a bot is playing a game of its own for the player to watch. */
+  watch: { say: string; done: boolean } | null;
 }
 
 export type Act = (name: string, arg: string) => void;
@@ -100,10 +104,11 @@ export class Ui {
     this.model = m;
     this.set(this.top, this.topHtml(m));
     this.set(this.bottom, this.bottomHtml(m));
-    const sheet = m.mode === 'idle' && m.selected ? this.sheetHtml(m, m.selected) : '';
+    const sheet = m.mode === 'idle' && m.selected && !m.watch ? this.sheetHtml(m, m.selected) : '';
     this.set(this.sheet, sheet);
     this.sheet.hidden = sheet === '';
     this.root.classList.toggle('inspecting', sheet !== '');
+    this.root.classList.toggle('watching', !!m.watch);
     this.ribbonBox.style.top = `${Math.round(this.top.getBoundingClientRect().bottom + 48)}px`;
     this.tick(m.state);
   }
@@ -126,7 +131,7 @@ export class Ui {
     const parts: string[] = [];
     parts.push('<div class="chip cash" id="cash"><i class="coin"></i><b id="cashText"></b></div>');
     parts.push('<div class="chip" id="clock"><span id="dayText"></span><b id="clockText"></b></div>');
-    if (hasFeature(s, 'speed')) {
+    if (m.speedShown) {
       const buttons = [0, 1, 2, 3]
         .map((n) => {
           const label = n === 0 ? 'Pause' : `Speed ${n}x`;
@@ -149,7 +154,11 @@ export class Ui {
         `<div class="menu"><div class="menuTitle">Eleven Towers <span>prototype</span></div>` +
           `<button class="btn switch" data-act="music" role="switch" aria-checked="${m.musicOn}"><span>Music</span><b>${m.musicOn ? 'On' : 'Off'}</b></button>` +
           `<button class="btn switch" data-act="sfx" role="switch" aria-checked="${m.sfxOn}"><span>Sound effects</span><b>${m.sfxOn ? 'On' : 'Off'}</b></button>` +
-          `<button class="btn" data-act="reset">${m.confirmReset ? 'Tap again to start over' : 'Start over'}</button></div>`,
+          (m.watch
+            ? `<button class="btn" data-act="unwatch">Back to my tower</button>`
+            : `<button class="btn" data-act="watch">Watch a bot play</button>` +
+              `<button class="btn" data-act="reset">${m.confirmReset ? 'Tap again to start over' : 'Start over'}</button>`) +
+          `</div>`,
       );
     }
     return parts.join('');
@@ -170,8 +179,18 @@ export class Ui {
   private bottomHtml(m: UiModel): string {
     const s = m.state;
     const parts: string[] = [];
-    if (m.undo) parts.push('<button class="btn undo" data-act="undo">Undo</button>');
-    if (m.mode !== 'idle' && m.kind) {
+    if (m.watch) {
+      // One quiet line says what the bot is doing; the tray below only shows what it has to work with.
+      const face = m.preview ? faceSvg(faceOf(m.preview.total), 18) : '';
+      const status = m.watch.done ? 'Topped out' : 'Watching a bot play';
+      parts.push(
+        `<div class="strip watchStrip"><div class="stripText" role="status" aria-live="polite"><b class="say">${face}<span>${esc(m.watch.say || status)}</span></b>` +
+          `<span class="muted">${m.watch.say ? status : 'Your own tower is waiting, just as you left it'}</span></div>` +
+          `<div class="stripBtns">${m.watch.done ? '<button class="btn" data-act="watch">Watch again</button>' : ''}` +
+          `<button class="btn" data-act="unwatch">Back to my tower</button></div></div>`,
+      );
+    } else if (m.undo) parts.push('<button class="btn undo" data-act="undo">Undo</button>');
+    if (!m.watch && m.mode !== 'idle' && m.kind) {
       const def = DEFS[m.kind];
       const moving = m.mode === 'move';
       const ok = !!m.check?.ok;
@@ -183,7 +202,7 @@ export class Ui {
           `<button class="btn" data-act="done">${moving ? 'Cancel' : 'Done'}</button></div></div>`,
       );
     }
-    if (m.mode !== 'move') {
+    if (m.mode !== 'move' || m.watch) {
       const cards = BUILD_ORDER.filter((k) => kindUnlocked(s, k))
         .map((k) => {
           const def = DEFS[k];

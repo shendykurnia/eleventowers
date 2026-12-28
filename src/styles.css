@@ -666,6 +666,17 @@ button:focus-visible {
   }
 }
 
+/* Watch mode: the tray shows what the bot has, but only the bot can use it. */
+.watching .tray {
+  pointer-events: none;
+}
+
+.watchStrip .say {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
 @media (max-width: 480px) {
   .strip {
     flex-direction: column;
@@ -674,6 +685,16 @@ button:focus-visible {
 
   .stripBtns .btn {
     flex: 1;
+  }
+
+  /* The watch line stays one slim row, so the tower keeps the screen. */
+  .watchStrip {
+    flex-direction: row;
+    align-items: center;
+  }
+
+  .watchStrip .stripBtns {
+    flex-direction: column;
   }
 }
 
