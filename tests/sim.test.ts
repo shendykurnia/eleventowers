@@ -1,0 +1,318 @@
+import { describe, expect, it } from 'vitest';
+import { MIN_PER_DAY } from '../src/sim/clock';
+import { TUNING } from '../src/sim/defs';
+import { advance, canMove, createGame, demolish, move, place } from '../src/sim/game';
+import { canPlace, canRemove, SHAFT_COL, suggestSpot } from '../src/sim/grid';
+import { factorValue, moodReport } from '../src/sim/mood';
+import { hasFeature, isUnlocked, kindUnlocked } from '../src/sim/onboarding';
+import { unitsOf } from '../src/sim/queries';
+import { loadGame, saveGame, type KeyValueStore } from '../src/sim/save';
+import type { GameState, RentLevel, Unit, UnitKind } from '../src/sim/types';
+
+/** Drops a unit straight into the tower, skipping cash and placement rules. */
+function add(state: GameState, kind: UnitKind, floor: number, col: number, opts: { tenant?: boolean; rent?: RentLevel; mood?: number } = {}): Unit {
+  const tower = state.towers[0];
+  const unit: Unit = {
+    id: tower.nextId++,
+    kind,
+    floor,
+    col,
+    mood: opts.mood ?? 50,
+    tenant: opts.tenant ? { name: 'Test tenant', sinceDay: 1 } : null,
+    noticeDays: 0,
+    depositPaid: !!opts.tenant,
+    rent: opts.rent ?? 'normal',
+  };
+  tower.units.push(unit);
+  return unit;
+}
+
+function quiet(state: GameState, unit: Unit): number {
+  return factorValue(moodReport(unitsOf(state), unit), 'quiet');
+}
+
+describe('placement', () => {
+  it('builds on the lobby but keeps the middle column for the elevator', () => {
+    const units = unitsOf(createGame());
+    expect(canPlace(units, 'apartment', 2, 0).ok).toBe(true);
+    expect(canPlace(units, 'apartment', 2, 4).ok).toBe(false);
+    expect(canPlace(units, 'apartment', 2, 5).ok).toBe(false);
+    expect(canPlace(units, 'elevator', 2, SHAFT_COL).ok).toBe(true);
+    expect(canPlace(units, 'elevator', 2, 3).ok).toBe(false);
+  });
+
+  it('needs rooms underneath, and the elevator from floor 4 up', () => {
+    const state = createGame();
+    expect(canPlace(unitsOf(state), 'apartment', 3, 0).reason).toMatch(/underneath/);
+    add(state, 'apartment', 2, 0);
+    add(state, 'apartment', 3, 0);
+    expect(canPlace(unitsOf(state), 'apartment', 4, 0).reason).toMatch(/elevator/i);
+    add(state, 'elevator', 2, SHAFT_COL);
+    add(state, 'elevator', 3, SHAFT_COL);
+    add(state, 'elevator', 4, SHAFT_COL);
+    expect(canPlace(unitsOf(state), 'apartment', 4, 0).ok).toBe(true);
+  });
+
+  it('will not pull out a unit that holds something up', () => {
+    const state = createGame();
+    const below = add(state, 'apartment', 2, 0);
+    const above = add(state, 'apartment', 3, 0);
+    expect(canRemove(unitsOf(state), below).ok).toBe(false);
+    expect(canRemove(unitsOf(state), above).ok).toBe(true);
+  });
+
+  it('suggests a window spot on the lowest free floor', () => {
+    expect(suggestSpot(unitsOf(createGame()), 'apartment')).toEqual({ floor: 2, col: 0 });
+  });
+});
+
+describe('noise', () => {
+  it('a gym directly below costs a home 20, and fades with each floor', () => {
+    const state = createGame();
+    add(state, 'gym', 2, 0);
+    const near = add(state, 'apartment', 3, 0);
+    const far = add(state, 'apartment', 4, 0);
+    expect(quiet(state, near)).toBe(-20);
+    expect(quiet(state, far)).toBe(-12);
+  });
+
+  it('a sky garden in between stops the sound', () => {
+    const state = createGame();
+    add(state, 'gym', 2, 0);
+    add(state, 'garden', 3, 0);
+    const home = add(state, 'apartment', 4, 0);
+    expect(quiet(state, home)).toBe(TUNING.peaceful);
+  });
+
+  it('homes only hear the evening and offices only hear the day', () => {
+    const state = createGame();
+    add(state, 'cafe', 2, 0);
+    add(state, 'restaurant', 2, 6);
+    const homeOverCafe = add(state, 'apartment', 3, 0);
+    const officeOverRestaurant = add(state, 'office', 3, 6);
+    const officeOverCafe = add(state, 'office', 3, 2);
+    expect(quiet(state, homeOverCafe)).toBe(TUNING.peaceful);
+    expect(quiet(state, officeOverRestaurant)).toBe(0);
+    expect(quiet(state, officeOverCafe)).toBe(-1);
+  });
+
+  it('a restaurant across the floor does not reach a window apartment', () => {
+    const state = createGame();
+    add(state, 'restaurant', 2, 0);
+    const home = add(state, 'apartment', 2, 9);
+    expect(quiet(state, home)).toBe(TUNING.peaceful);
+  });
+
+  it('is capped, however many loud neighbours there are', () => {
+    const state = createGame();
+    add(state, 'gym', 2, 0);
+    add(state, 'restaurant', 4, 0);
+    add(state, 'gym', 3, 6);
+    const home = add(state, 'apartment', 3, 0);
+    expect(quiet(state, home)).toBe(-TUNING.quietCap);
+  });
+});
+
+describe('mood lines', () => {
+  it('a high window apartment gets the full view', () => {
+    const state = createGame();
+    const home = add(state, 'apartment', 10, 0);
+    expect(factorValue(moodReport(unitsOf(state), home), 'view')).toBe(14);
+  });
+
+  it('stairs hurt, the elevator helps, and offices care twice as much', () => {
+    const state = createGame();
+    const home = add(state, 'apartment', 2, 3);
+    const office = add(state, 'office', 2, 6);
+    const units = unitsOf(state);
+    expect(factorValue(moodReport(units, home), 'access')).toBe(-2);
+    expect(factorValue(moodReport(units, office), 'access')).toBe(-4);
+    add(state, 'elevator', 2, SHAFT_COL);
+    expect(factorValue(moodReport(units, home), 'access')).toBe(6);
+    expect(factorValue(moodReport(units, office), 'access')).toBe(12);
+  });
+
+  it('food, a garden and a gym within reach each add once', () => {
+    const state = createGame();
+    const home = add(state, 'apartment', 2, 0);
+    add(state, 'cafe', 2, 2);
+    add(state, 'cafe', 3, 0);
+    add(state, 'garden', 5, 6);
+    expect(factorValue(moodReport(unitsOf(state), home), 'nearby')).toBe(TUNING.homeFood + TUNING.homeGarden);
+  });
+});
+
+describe('businesses', () => {
+  it('a café scores from offices in reach, the elevator, and rivals', () => {
+    const state = createGame();
+    add(state, 'elevator', 2, SHAFT_COL);
+    const cafe = add(state, 'cafe', 2, 3);
+    add(state, 'office', 2, 0);
+    add(state, 'office', 3, 0);
+    expect(moodReport(unitsOf(state), cafe)!.total).toBe(30 + 15 + 12);
+    add(state, 'cafe', 3, 3);
+    expect(moodReport(unitsOf(state), cafe)!.total).toBe(30 + 15 + 12 - 15);
+  });
+
+  it('a restaurant earns a terrace bonus from a garden above or below', () => {
+    const state = createGame();
+    const restaurant = add(state, 'restaurant', 3, 0);
+    const before = moodReport(unitsOf(state), restaurant)!.total;
+    add(state, 'garden', 2, 0);
+    expect(moodReport(unitsOf(state), restaurant)!.total).toBe(before + TUNING.restaurantTerrace);
+  });
+});
+
+describe('economy', () => {
+  it('fills the first home within the hour, pays a deposit once, then rent every hour', () => {
+    const state = createGame();
+    expect(place(state, 'apartment', 2, 0).ok).toBe(true);
+    expect(state.cash).toBe(50_000);
+    advance(state, 60);
+    const home = unitsOf(state).find((u) => u.kind === 'apartment')!;
+    expect(home.tenant).not.toBeNull();
+    expect(state.cash).toBe(55_000);
+    advance(state, 60);
+    // Mood 60 (peaceful +6, window +6, stairs -2) pays 1.2 times the base rent.
+    expect(home.mood).toBe(60);
+    expect(state.cash).toBeCloseTo(55_000 + (8_000 / 24) * 1.2, 5);
+  });
+
+  it('refuses what the player cannot afford', () => {
+    const state = createGame();
+    state.cash = 5_000;
+    expect(place(state, 'apartment', 2, 0).ok).toBe(false);
+    expect(unitsOf(state).some((u) => u.kind === 'apartment')).toBe(false);
+  });
+
+  it('undo returns the full price, demolish half, and a move costs a fifth', () => {
+    const state = createGame();
+    const a = place(state, 'apartment', 2, 0).unit!;
+    expect(demolish(state, a.id, true).refund).toBe(20_000);
+    const b = place(state, 'apartment', 2, 0).unit!;
+    expect(canMove(unitsOf(state), b, 2, 9).ok).toBe(true);
+    const cash = state.cash;
+    expect(move(state, b.id, 2, 9).ok).toBe(true);
+    expect(state.cash).toBe(cash - 4_000);
+    expect(demolish(state, b.id).refund).toBe(10_000);
+  });
+
+  it('an unhappy tenant gives notice at midnight and leaves three days later', () => {
+    const state = createGame();
+    add(state, 'gym', 2, 0);
+    const home = add(state, 'apartment', 3, 0, { tenant: true, rent: 'high', mood: 30 });
+    expect(moodReport(unitsOf(state), home)!.total).toBeLessThan(TUNING.noticeBelow);
+    const seen: string[] = [];
+    for (let day = 0; day < 4; day++) {
+      advance(state, MIN_PER_DAY);
+      for (const e of state.events) if (e.type === 'notice' || e.type === 'moveout') seen.push(e.type);
+      state.events = [];
+    }
+    expect(seen).toEqual(['notice', 'moveout']);
+  });
+
+  it('one good midnight cancels the notice', () => {
+    const state = createGame();
+    const gym = add(state, 'gym', 2, 0);
+    const home = add(state, 'apartment', 3, 0, { tenant: true, rent: 'high', mood: 30 });
+    advance(state, MIN_PER_DAY);
+    expect(home.noticeDays).toBe(TUNING.noticeDays);
+    state.towers[0].units = unitsOf(state).filter((u) => u.id !== gym.id);
+    add(state, 'apartment', 2, 0);
+    advance(state, MIN_PER_DAY);
+    expect(home.noticeDays).toBe(0);
+    expect(home.tenant).not.toBeNull();
+  });
+});
+
+describe('onboarding', () => {
+  it('starts with only the apartment and no extra controls', () => {
+    const state = createGame();
+    expect(kindUnlocked(state, 'apartment')).toBe(true);
+    for (const kind of ['office', 'cafe', 'elevator', 'restaurant', 'garden', 'gym'] as UnitKind[]) {
+      expect(kindUnlocked(state, kind)).toBe(false);
+    }
+    expect(hasFeature(state, 'inspector')).toBe(false);
+    expect(hasFeature(state, 'speed')).toBe(false);
+  });
+
+  it('opens the inspector, then the office with a grant, as homes fill', () => {
+    const state = createGame();
+    place(state, 'apartment', 2, 0);
+    place(state, 'apartment', 2, 2);
+    place(state, 'apartment', 2, 9);
+    expect(isUnlocked(state, 'firstHome')).toBe(true);
+    advance(state, 60);
+    expect(hasFeature(state, 'inspector')).toBe(false);
+    advance(state, 60 * 2);
+    expect(hasFeature(state, 'inspector')).toBe(true);
+    expect(kindUnlocked(state, 'office')).toBe(false);
+    const before = state.cash;
+    advance(state, 60 * 2);
+    expect(kindUnlocked(state, 'office')).toBe(true);
+    expect(state.cash).toBeGreaterThan(before + 36_000);
+  });
+
+  it('never unlocks two chained steps in the same hour', () => {
+    const state = createGame();
+    place(state, 'apartment', 2, 0);
+    const fired: number[] = [];
+    for (let hour = 0; hour < 24 * 6; hour++) {
+      advance(state, 60);
+      fired.push(state.events.filter((e) => e.type === 'unlock' && e.step !== 'speed' && e.step !== 'moodView').length);
+      state.events = [];
+    }
+    expect(Math.max(...fired)).toBeLessThanOrEqual(1);
+  });
+
+  it('moves on by itself if the player takes another route', () => {
+    const state = createGame();
+    place(state, 'apartment', 2, 0);
+    advance(state, 60 * 24 * 8);
+    for (const kind of ['office', 'cafe', 'elevator', 'restaurant', 'garden', 'gym'] as UnitKind[]) {
+      expect(kindUnlocked(state, kind)).toBe(true);
+    }
+    expect(hasFeature(state, 'speed')).toBe(true);
+  });
+});
+
+describe('state', () => {
+  it('replays the same way from the same seed', () => {
+    const run = () => {
+      const state = createGame(42);
+      place(state, 'apartment', 2, 0);
+      place(state, 'apartment', 2, 2);
+      advance(state, MIN_PER_DAY * 2);
+      place(state, 'office', 2, 6);
+      advance(state, MIN_PER_DAY * 2);
+      state.events = [];
+      return JSON.stringify(state);
+    };
+    expect(run()).toBe(run());
+  });
+
+  it('survives a save and load', () => {
+    const mem = new Map<string, string>();
+    const store: KeyValueStore = {
+      getItem: (k) => mem.get(k) ?? null,
+      setItem: (k, v) => void mem.set(k, v),
+      removeItem: (k) => void mem.delete(k),
+    };
+    const state = createGame(7);
+    place(state, 'apartment', 2, 0);
+    advance(state, 600);
+    state.events = [];
+    saveGame(state, store);
+    expect(loadGame(store)).toEqual(state);
+  });
+
+  it('tops out at floor 11', () => {
+    const state = createGame();
+    add(state, 'apartment', 10, 0);
+    for (let f = 2; f <= 11; f++) add(state, 'elevator', f, SHAFT_COL);
+    for (const step of ['firstHome']) state.unlocked[step] = state.minute;
+    state.cash = 1_000_000;
+    expect(place(state, 'apartment', 11, 0).ok).toBe(true);
+    expect(state.towers[0].toppedOut).toBe(true);
+  });
+});

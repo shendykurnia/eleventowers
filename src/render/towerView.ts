@@ -1,0 +1,705 @@
+// Draws the tower with PixiJS and turns pointer input into grid cells.
+// It reads simulation state but never changes it.
+
+import { Application, Container, Graphics, Text } from 'pixi.js';
+import { hourFloat, inWindow } from '../sim/clock';
+import { DEFS, TUNING } from '../sim/defs';
+import { COLS, MAX_FLOORS, SHAFT_COL, topFloor } from '../sim/grid';
+import { loudestAt } from '../sim/mood';
+import { needsTenant } from '../sim/queries';
+import type { HourWindow, MoodReport, Unit, UnitKind } from '../sim/types';
+
+export const CELL_W = 30;
+export const FLOOR_H = 36;
+const TOWER_W = COLS * CELL_W;
+const FONT = 'system-ui, -apple-system, "Segoe UI", Roboto, sans-serif';
+
+export type Overlay = 'none' | 'noise' | 'mood';
+
+export interface GhostView {
+  kind: UnitKind;
+  floor: number;
+  col: number;
+  ok: boolean;
+}
+
+/** A small label pinned to a spot on the tower, e.g. "-12 café noise". */
+export interface TagView {
+  floor: number;
+  col: number;
+  width: number;
+  text: string;
+  tone: 'good' | 'bad' | 'note';
+  /** Badges sit on the top edge of a unit; tags sit in the middle of it. */
+  badge?: boolean;
+}
+
+export interface Slot {
+  floor: number;
+  col: number;
+  width: number;
+}
+
+export interface Scene {
+  units: readonly Unit[];
+  minute: number;
+  /** Target mood per unit id. */
+  reports: Map<number, MoodReport>;
+  overlay: Overlay;
+  selectedId: number | null;
+  /** A unit being moved is drawn faded in its old place. */
+  liftedId: number | null;
+  ghost: GhostView | null;
+  tags: TagView[];
+  /** Spots that get a soft pulsing ring to draw the eye. */
+  pulses: Slot[];
+  /** Game speed multiplier, 0 when paused. Only used for cosmetic motion. */
+  speed: number;
+  flag: boolean;
+}
+
+export interface Insets {
+  top: number;
+  right: number;
+  bottom: number;
+  left: number;
+}
+
+export interface Cell {
+  floor: number;
+  col: number;
+}
+
+export type PointPhase = 'hover' | 'drag' | 'tap' | 'leave';
+
+const COLOR = {
+  ink: 0x0b1124,
+  shaft: 0x141c38,
+  amber: 0xf6b94b,
+  teal: 0x4fd1b5,
+  coral: 0xff7a6b,
+  navy: 0x1b2745,
+  white: 0xffffff,
+  label: 0xa9b6d9,
+  glassDay: 0xb9d2ea,
+  glassDark: 0x1a2748,
+};
+
+const BODY: Record<UnitKind, number> = {
+  lobby: 0x55638f,
+  elevator: COLOR.shaft,
+  apartment: 0x35548a,
+  office: 0x3b6e8f,
+  cafe: 0xb8693a,
+  restaurant: 0xa2414f,
+  gym: 0xc85a44,
+  garden: 0x24513a,
+};
+
+/** The wall colour of each unit, for swatches in the UI. */
+export const UNIT_COLOR: Readonly<Record<UnitKind, number>> = BODY;
+
+const LIT: Record<UnitKind, number> = {
+  lobby: 0xffe3a6,
+  elevator: COLOR.shaft,
+  apartment: 0xf7c873,
+  office: 0xd6eef8,
+  cafe: 0xffe2b0,
+  restaurant: 0xffd2b0,
+  gym: 0xffd9cf,
+  garden: 0x6fcf86,
+};
+
+/** Hours when a unit's windows glow. */
+const LIGHTS: Partial<Record<UnitKind, HourWindow[]>> = {
+  lobby: [{ from: 0, to: 24 }],
+  apartment: [
+    { from: 18, to: 23 },
+    { from: 6, to: 8 },
+  ],
+  office: [{ from: 8, to: 18 }],
+  cafe: [{ from: 7, to: 18 }],
+  restaurant: [{ from: 11, to: 23 }],
+  gym: [{ from: 6, to: 22 }],
+};
+
+const SKY: [number, number][] = [
+  [0, 0x141c36],
+  [5, 0x1b2745],
+  [7, 0x6c86c2],
+  [9, 0x8fc1e8],
+  [16, 0x8fc1e8],
+  [18, 0xe8a27a],
+  [19.5, 0x3a3f78],
+  [21, 0x1b2745],
+  [24, 0x141c36],
+];
+
+function lerp(a: number, b: number, t: number): number {
+  return a + (b - a) * t;
+}
+
+function mix(a: number, b: number, t: number): number {
+  const r = Math.round(lerp((a >> 16) & 255, (b >> 16) & 255, t));
+  const g = Math.round(lerp((a >> 8) & 255, (b >> 8) & 255, t));
+  const bl = Math.round(lerp(a & 255, b & 255, t));
+  return (r << 16) | (g << 8) | bl;
+}
+
+function skyAt(hour: number): number {
+  for (let i = 1; i < SKY.length; i++) {
+    if (hour <= SKY[i][0]) {
+      const [h0, c0] = SKY[i - 1];
+      const [h1, c1] = SKY[i];
+      return mix(c0, c1, (hour - h0) / (h1 - h0));
+    }
+  }
+  return SKY[0][1];
+}
+
+/** 0 at night, 1 in full daylight. */
+function daylight(hour: number): number {
+  if (hour < 5 || hour >= 21) return 0;
+  if (hour < 8) return (hour - 5) / 3;
+  if (hour < 17) return 1;
+  return 1 - (hour - 17) / 4;
+}
+
+export function moodColor(mood: number): number {
+  return mood >= TUNING.happyAt ? COLOR.teal : mood >= TUNING.noticeBelow ? COLOR.amber : COLOR.coral;
+}
+
+function unitX(col: number): number {
+  return col * CELL_W;
+}
+
+function floorY(floor: number): number {
+  return -floor * FLOOR_H;
+}
+
+interface Car {
+  y: number;
+  target: number;
+  wait: number;
+}
+
+interface Floater {
+  text: Text;
+  age: number;
+  x: number;
+  y: number;
+}
+
+export class TowerView {
+  readonly app = new Application();
+  onPoint: (cell: Cell | null, phase: PointPhase, pointerType: string) => void = () => {};
+  /** When true, a one-finger drag moves the build ghost instead of the camera. */
+  dragMovesGhost = false;
+
+  private sky = new Graphics();
+  private world = new Container();
+  private backdrop = new Graphics();
+  private tower = new Graphics();
+  private shade = new Graphics();
+  private marks = new Graphics();
+  private cars = new Graphics();
+  private pulse = new Graphics();
+  private labels = new Container();
+  private tagLayer = new Container();
+  private floatLayer = new Container();
+  private textPool: Text[] = [];
+  private textUsed = 0;
+  private tagPool: { box: Container; bg: Graphics; text: Text }[] = [];
+  private floaters: Floater[] = [];
+
+  private scene: Scene | null = null;
+  private dirty = true;
+  private lastLightKey = -1;
+  private insets: Insets = { top: 0, right: 0, bottom: 0, left: 0 };
+  private zoom = 1;
+  private panX = 0;
+  private panY = 0;
+  private cam = { x: 0, y: 0, s: 1, ready: false };
+  private car: Car = { y: 1, target: 1, wait: 1 };
+  private time = 0;
+  private reducedMotion = false;
+  private pointers = new Map<number, { x: number; y: number; sx: number; sy: number; moved: boolean }>();
+  private pinch: { dist: number; zoom: number; mx: number; my: number } | null = null;
+
+  async init(parent: HTMLElement): Promise<void> {
+    await this.app.init({
+      resizeTo: parent,
+      antialias: true,
+      autoDensity: true,
+      resolution: Math.min(window.devicePixelRatio || 1, 3),
+      background: 0x1b2745,
+    });
+    parent.appendChild(this.app.canvas);
+    this.app.canvas.style.touchAction = 'none';
+    this.app.canvas.style.display = 'block';
+
+    this.app.stage.addChild(this.sky, this.world);
+    this.world.addChild(
+      this.backdrop,
+      this.tower,
+      this.cars,
+      this.shade,
+      this.marks,
+      this.pulse,
+      this.labels,
+      this.tagLayer,
+      this.floatLayer,
+    );
+
+    const mq = window.matchMedia('(prefers-reduced-motion: reduce)');
+    this.reducedMotion = mq.matches;
+    mq.addEventListener('change', (e) => (this.reducedMotion = e.matches));
+
+    this.bindPointer(this.app.canvas);
+    this.app.ticker.add((t) => this.frame(t.deltaMS / 1000));
+  }
+
+  setScene(scene: Scene): void {
+    this.scene = scene;
+    this.dirty = true;
+  }
+
+  /** Keeps the clock flowing between full scene updates, for the sky and lights. */
+  setMinute(minute: number, speed: number): void {
+    if (!this.scene) return;
+    this.scene.minute = minute;
+    this.scene.speed = speed;
+  }
+
+  setInsets(insets: Insets): void {
+    this.insets = insets;
+  }
+
+  /** A short message that rises from a unit and fades, e.g. "+$5,000 deposit". */
+  floatText(slot: Slot, message: string, good = true): void {
+    const text = new Text({
+      text: message,
+      style: { fontFamily: FONT, fontSize: 9.5, fontWeight: '700', fill: good ? COLOR.amber : COLOR.coral, stroke: { color: COLOR.ink, width: 2.5, join: 'round' } },
+    });
+    text.resolution = 3;
+    text.anchor.set(0.5, 1);
+    const x = unitX(slot.col) + (slot.width * CELL_W) / 2;
+    const y = floorY(slot.floor) + FLOOR_H / 2 + 6;
+    text.position.set(x, y);
+    this.floatLayer.addChild(text);
+    this.floaters.push({ text, age: 0, x, y });
+  }
+
+  // ---------- camera ----------
+
+  private layout(): { x: number; y: number; s: number } {
+    const W = this.app.screen.width;
+    const H = this.app.screen.height;
+    const availW = Math.max(120, W - this.insets.left - this.insets.right);
+    const availH = Math.max(160, H - this.insets.top - this.insets.bottom);
+    const top = this.scene ? topFloor(this.scene.units) : 1;
+    const floors = Math.min(MAX_FLOORS + 1, Math.max(6, top + 3));
+    const worldW = TOWER_W + 84;
+    const worldH = floors * FLOOR_H + 30;
+    const fit = Math.min(availW / worldW, availH / worldH, 2.2);
+    const s = fit * this.zoom;
+
+    if (this.zoom <= 1.001) {
+      this.zoom = 1;
+      this.panX = 0;
+      this.panY = 0;
+    } else {
+      const maxPanX = Math.max(0, (worldW * s - availW) / 2);
+      const maxPanY = Math.max(0, ((MAX_FLOORS + 1) * FLOOR_H + 30) * s - availH);
+      this.panX = Math.max(-maxPanX, Math.min(maxPanX, this.panX));
+      this.panY = Math.max(0, Math.min(maxPanY, this.panY));
+    }
+    const x = this.insets.left + availW / 2 - (TOWER_W / 2) * s + this.panX;
+    const y = this.insets.top + availH - 30 * s + this.panY;
+    return { x, y, s };
+  }
+
+  private toCell(sx: number, sy: number): Cell {
+    const wx = (sx - this.world.x) / this.world.scale.x;
+    const wy = (sy - this.world.y) / this.world.scale.y;
+    return { col: Math.floor(wx / CELL_W), floor: Math.floor(-wy / FLOOR_H) + 1 };
+  }
+
+  private bindPointer(el: HTMLCanvasElement): void {
+    const local = (e: PointerEvent | WheelEvent) => {
+      const r = el.getBoundingClientRect();
+      return { x: e.clientX - r.left, y: e.clientY - r.top };
+    };
+    el.addEventListener('pointerdown', (e) => {
+      const p = local(e);
+      this.pointers.set(e.pointerId, { x: p.x, y: p.y, sx: p.x, sy: p.y, moved: false });
+      try {
+        el.setPointerCapture(e.pointerId);
+      } catch {
+        // Capture is a nicety; a pointer the browser no longer tracks is fine to skip.
+      }
+      if (this.pointers.size === 2) {
+        const [a, b] = [...this.pointers.values()];
+        this.pinch = { dist: Math.hypot(a.x - b.x, a.y - b.y), zoom: this.zoom, mx: (a.x + b.x) / 2, my: (a.y + b.y) / 2 };
+      }
+    });
+    el.addEventListener('pointermove', (e) => {
+      const p = local(e);
+      const held = this.pointers.get(e.pointerId);
+      if (!held) {
+        if (e.pointerType === 'mouse') this.onPoint(this.toCell(p.x, p.y), 'hover', e.pointerType);
+        return;
+      }
+      const dx = p.x - held.x;
+      const dy = p.y - held.y;
+      held.x = p.x;
+      held.y = p.y;
+      if (Math.hypot(p.x - held.sx, p.y - held.sy) > 8) held.moved = true;
+      if (this.pointers.size === 2 && this.pinch) {
+        const [a, b] = [...this.pointers.values()];
+        const dist = Math.hypot(a.x - b.x, a.y - b.y);
+        this.zoom = Math.max(1, Math.min(3, this.pinch.zoom * (dist / Math.max(1, this.pinch.dist))));
+        const mx = (a.x + b.x) / 2;
+        const my = (a.y + b.y) / 2;
+        this.panX += mx - this.pinch.mx;
+        this.panY += my - this.pinch.my;
+        this.pinch.mx = mx;
+        this.pinch.my = my;
+        for (const q of this.pointers.values()) q.moved = true;
+        return;
+      }
+      if (!held.moved) return;
+      if (this.dragMovesGhost) {
+        this.onPoint(this.toCell(p.x, p.y), 'drag', e.pointerType);
+      } else {
+        this.panX += dx;
+        this.panY += dy;
+      }
+    });
+    const end = (e: PointerEvent, cancelled: boolean) => {
+      const held = this.pointers.get(e.pointerId);
+      this.pointers.delete(e.pointerId);
+      if (this.pointers.size < 2) this.pinch = null;
+      if (!held || cancelled) return;
+      if (!held.moved) this.onPoint(this.toCell(held.x, held.y), 'tap', e.pointerType);
+    };
+    el.addEventListener('pointerup', (e) => end(e, false));
+    el.addEventListener('pointercancel', (e) => end(e, true));
+    el.addEventListener('pointerleave', (e) => {
+      if (e.pointerType === 'mouse' && !this.pointers.has(e.pointerId)) this.onPoint(null, 'leave', e.pointerType);
+    });
+    el.addEventListener(
+      'wheel',
+      (e) => {
+        e.preventDefault();
+        this.zoom = Math.max(1, Math.min(3, this.zoom * Math.exp(-e.deltaY * 0.0015)));
+      },
+      { passive: false },
+    );
+  }
+
+  // ---------- per frame ----------
+
+  private frame(dt: number): void {
+    const scene = this.scene;
+    if (!scene) return;
+    this.time += dt;
+
+    const target = this.layout();
+    if (!this.cam.ready || this.reducedMotion) {
+      this.cam = { ...target, ready: true };
+    } else {
+      const k = Math.min(1, dt * 10);
+      this.cam.x = lerp(this.cam.x, target.x, k);
+      this.cam.y = lerp(this.cam.y, target.y, k);
+      this.cam.s = lerp(this.cam.s, target.s, k);
+    }
+    this.world.position.set(this.cam.x, this.cam.y);
+    this.world.scale.set(this.cam.s);
+
+    const hour = hourFloat(scene.minute);
+    const lightKey = Math.floor(hour * 4);
+    if (lightKey !== this.lastLightKey) {
+      this.lastLightKey = lightKey;
+      this.dirty = true;
+    }
+    this.sky.clear().rect(0, 0, this.app.screen.width, this.app.screen.height).fill(skyAt(hour));
+
+    if (this.dirty) {
+      this.dirty = false;
+      this.redraw(scene, hour);
+    }
+    this.drawCar(scene, dt);
+    this.drawPulse(scene);
+    this.stepFloaters(dt);
+  }
+
+  // ---------- drawing ----------
+
+  private text(str: string, size: number, color: number, bold = false): Text {
+    let t = this.textPool[this.textUsed];
+    if (!t) {
+      t = new Text({ text: '', style: { fontFamily: FONT, fontSize: 12, fill: 0xffffff } });
+      t.resolution = 3;
+      this.textPool.push(t);
+      this.labels.addChild(t);
+    }
+    this.textUsed++;
+    t.visible = true;
+    t.text = str;
+    t.style.fontSize = size;
+    t.style.fill = color;
+    t.style.fontWeight = bold ? '700' : '500';
+    t.anchor.set(0, 0);
+    t.alpha = 1;
+    return t;
+  }
+
+  private redraw(scene: Scene, hour: number): void {
+    const units = scene.units;
+    const day = daylight(hour);
+    const sky = skyAt(hour);
+    const hourInt = Math.floor(hour);
+    // Floor numbers switch between dark and light ink so they never wash out at dawn or dusk.
+    const brightSky = ((sky >> 16) & 255) * 0.3 + ((sky >> 8) & 255) * 0.59 + (sky & 255) * 0.11 > 120;
+    this.textUsed = 0;
+
+    // Far skyline, ground and the dark wall behind the rooms.
+    const far = mix(sky, 0x0b1124, 0.28);
+    const b = this.backdrop.clear();
+    const blocks: [number, number, number][] = [
+      [-190, 70, 150],
+      [-110, 56, 230],
+      [-52, 36, 120],
+      [TOWER_W + 18, 46, 190],
+      [TOWER_W + 70, 62, 110],
+      [TOWER_W + 138, 54, 260],
+    ];
+    for (const [x, w, h] of blocks) b.rect(x, -h, w, h).fill(far);
+    b.rect(-3000, 0, 6000 + TOWER_W, 800).fill(mix(0x111830, 0x39445f, day));
+
+    const g = this.tower.clear();
+    for (const u of units) {
+      g.rect(unitX(u.col) - 3, floorY(u.floor) - 1, DEFS[u.kind].width * CELL_W + 4, FLOOR_H + 1).fill(COLOR.ink);
+    }
+    for (const u of units) {
+      const alpha = u.id === scene.liftedId ? 0.3 : 1;
+      this.drawUnit(g, u.kind, unitX(u.col), floorY(u.floor), this.windowColor(u, hourInt, day), alpha);
+    }
+
+    const top = topFloor(units);
+    if (scene.flag) {
+      const fx = unitX(SHAFT_COL) + CELL_W / 2;
+      const fy = floorY(top);
+      g.rect(fx - 1, fy - 30, 2, 30).fill(COLOR.label);
+      g.poly([fx + 1, fy - 30, fx + 19, fy - 24, fx + 1, fy - 18]).fill(COLOR.amber);
+    }
+
+    // Floor numbers down the left side.
+    for (let f = 1; f <= Math.min(MAX_FLOORS, top + 1); f++) {
+      const t = this.text(String(f), 11, brightSky ? 0x24345f : COLOR.label, true);
+      t.alpha = f > top ? 0.55 : 1;
+      t.anchor.set(1, 0.5);
+      t.position.set(-8, floorY(f) + FLOOR_H / 2);
+    }
+
+    // Map views.
+    const s = this.shade.clear();
+    if (scene.overlay !== 'none') {
+      for (const u of units) {
+        s.rect(unitX(u.col) - 3, floorY(u.floor) - 1, DEFS[u.kind].width * CELL_W + 4, FLOOR_H + 1).fill({ color: COLOR.ink, alpha: 0.5 });
+      }
+    }
+    if (scene.overlay === 'noise') this.drawNoise(s, units, top);
+    if (scene.overlay === 'mood') this.drawMood(s, scene);
+
+    // Selection and the build ghost.
+    const m = this.marks.clear();
+    const sel = units.find((u) => u.id === scene.selectedId);
+    if (sel) {
+      m.roundRect(unitX(sel.col) - 2, floorY(sel.floor) - 1, DEFS[sel.kind].width * CELL_W + 2, FLOOR_H, 4).stroke({
+        width: 2.5,
+        color: COLOR.white,
+      });
+    }
+    if (scene.ghost) {
+      const gh = scene.ghost;
+      const x = unitX(gh.col);
+      const y = floorY(gh.floor);
+      const w = DEFS[gh.kind].width * CELL_W - 2;
+      this.drawUnit(m, gh.kind, x, y, LIT[gh.kind], gh.ok ? 0.92 : 0.4);
+      m.roundRect(x - 2, y - 1, w + 4, FLOOR_H, 4).stroke({ width: 2, color: gh.ok ? COLOR.amber : COLOR.coral });
+    }
+
+    for (let i = this.textUsed; i < this.textPool.length; i++) this.textPool[i].visible = false;
+    this.drawTags(scene.tags);
+  }
+
+  private windowColor(u: Unit, hour: number, day: number): number {
+    if (u.kind === 'garden') return mix(0x3f8f58, LIT.garden, day);
+    if (needsTenant(u.kind) && !u.tenant) return COLOR.glassDark;
+    const lights = LIGHTS[u.kind] ?? [];
+    if (lights.some((w) => inWindow(hour, w))) return LIT[u.kind];
+    return mix(COLOR.glassDark, COLOR.glassDay, day);
+  }
+
+  private drawUnit(g: Graphics, kind: UnitKind, x: number, y: number, glass: number, alpha: number): void {
+    const cells = DEFS[kind].width;
+    const w = cells * CELL_W - 2;
+    g.roundRect(x, y + 1, w, FLOOR_H - 2, 2).fill({ color: BODY[kind], alpha });
+    for (let c = 0; c < cells; c++) {
+      const cx = x + c * CELL_W;
+      const top = y + 1;
+      switch (kind) {
+        case 'apartment':
+          g.rect(cx + 9, top + 9, 12, 14).fill({ color: glass, alpha });
+          break;
+        case 'office':
+          g.rect(cx + 4, top + 9, 21, 13).fill({ color: glass, alpha });
+          break;
+        case 'cafe':
+          g.rect(cx + 5, top + 10, 19, 18).fill({ color: glass, alpha });
+          break;
+        case 'restaurant':
+          g.rect(cx + 4, top + 6, 21, 22).fill({ color: glass, alpha });
+          break;
+        case 'lobby':
+          g.rect(cx + 3, top + 6, 23, 26).fill({ color: glass, alpha });
+          break;
+        case 'gym':
+          g.rect(cx + 5, top + 13, 6, 7).fill({ color: glass, alpha });
+          g.rect(cx + 19, top + 13, 6, 7).fill({ color: glass, alpha });
+          break;
+        case 'garden':
+          g.rect(cx + 13, top + 20, 2, 12).fill({ color: 0x1a3a29, alpha });
+          g.circle(cx + 14, top + 15, 7.5).fill({ color: glass, alpha });
+          break;
+        case 'elevator':
+          g.rect(cx + 2, top, 1.5, FLOOR_H - 2).fill({ color: 0x2a3866, alpha });
+          g.rect(cx + CELL_W - 5.5, top, 1.5, FLOOR_H - 2).fill({ color: 0x2a3866, alpha });
+          break;
+      }
+    }
+  }
+
+  /** Tints each cell by how loud it gets, and names the sources. */
+  private drawNoise(s: Graphics, units: readonly Unit[], top: number): void {
+    for (let floor = 2; floor <= Math.min(MAX_FLOORS, top + 1); floor++) {
+      for (let col = 0; col < COLS; col++) {
+        if (col === SHAFT_COL) continue;
+        const loud = loudestAt(units, floor, col);
+        if (loud <= 0) continue;
+        s.rect(unitX(col), floorY(floor), CELL_W, FLOOR_H).fill({ color: COLOR.coral, alpha: Math.min(0.75, 0.12 + loud / 36) });
+      }
+    }
+    for (const u of units) {
+      const n = DEFS[u.kind].noise;
+      if (!n || u.kind === 'elevator') continue;
+      const when = n.day && n.evening ? 'day and evening' : n.day ? 'day' : 'evening';
+      const t = this.text(`${DEFS[u.kind].name} · ${when}`, 10, COLOR.navy, true);
+      const tx = unitX(u.col) + 4;
+      const ty = floorY(u.floor) + 10;
+      s.roundRect(tx - 3, ty - 2, t.width + 8, 16, 6).fill(COLOR.coral);
+      t.position.set(tx + 1, ty);
+    }
+  }
+
+  private drawMood(s: Graphics, scene: Scene): void {
+    for (const u of scene.units) {
+      const report = scene.reports.get(u.id);
+      if (!report) continue;
+      const vacant = needsTenant(u.kind) && !u.tenant;
+      const value = Math.round(vacant ? report.total : u.mood);
+      const w = DEFS[u.kind].width * CELL_W - 2;
+      const x = unitX(u.col);
+      const y = floorY(u.floor) + 1;
+      s.roundRect(x, y, w, FLOOR_H - 2, 2).fill({ color: moodColor(value), alpha: vacant ? 0.4 : 0.85 });
+      const t = this.text(vacant ? `(${value})` : String(value), 13, COLOR.navy, true);
+      t.anchor.set(0.5, 0.5);
+      t.position.set(x + w / 2, y + (FLOOR_H - 2) / 2);
+    }
+  }
+
+  private drawTags(tags: readonly TagView[]): void {
+    tags.forEach((tag, i) => {
+      let item = this.tagPool[i];
+      if (!item) {
+        const box = new Container();
+        const bg = new Graphics();
+        const text = new Text({ text: '', style: { fontFamily: FONT, fontSize: 11, fontWeight: '700', fill: COLOR.navy } });
+        text.resolution = 3;
+        box.addChild(bg, text);
+        this.tagLayer.addChild(box);
+        item = { box, bg, text };
+        this.tagPool.push(item);
+      }
+      item.box.visible = true;
+      item.text.text = tag.text;
+      const w = item.text.width + 12;
+      const fill = tag.tone === 'good' ? COLOR.teal : tag.tone === 'bad' ? COLOR.coral : COLOR.amber;
+      item.bg.clear().roundRect(0, 0, w, 18, 7).fill(fill);
+      if (tag.badge) item.bg.roundRect(0, 0, w, 18, 7).stroke({ width: 1.5, color: COLOR.ink });
+      item.text.position.set(6, 2);
+      const cx = unitX(tag.col) + (tag.width * CELL_W) / 2;
+      const x = tag.badge ? unitX(tag.col) + tag.width * CELL_W - w + 2 : Math.max(-36, Math.min(TOWER_W + 36 - w, cx - w / 2));
+      item.box.position.set(x, floorY(tag.floor) + (tag.badge ? -7 : 9));
+    });
+    for (let i = tags.length; i < this.tagPool.length; i++) this.tagPool[i].box.visible = false;
+  }
+
+  /** The elevator car is decoration: it travels more during rush hours. */
+  private drawCar(scene: Scene, dt: number): void {
+    let max = 1;
+    for (const u of scene.units) if (u.kind === 'elevator' && u.floor > max) max = u.floor;
+    const hour = Math.floor(hourFloat(scene.minute));
+    const rush = (hour >= 6 && hour < 9) || (hour >= 17 && hour < 19) || (hour >= 12 && hour < 14);
+    const quiet = hour >= 23 || hour < 6;
+    const car = this.car;
+    if (max > 1 && scene.speed > 0 && !this.reducedMotion) {
+      if (Math.abs(car.y - car.target) < 0.02) {
+        car.y = car.target;
+        car.wait -= dt * scene.speed;
+        if (car.wait <= 0) {
+          const up = 2 + Math.floor(Math.random() * (max - 1));
+          car.target = car.target === 1 || Math.random() < 0.4 ? up : 1;
+          car.wait = quiet ? 5 + Math.random() * 6 : rush ? 0.4 : 1.2 + Math.random() * 2;
+        }
+      } else {
+        const step = dt * scene.speed * 2.4;
+        car.y += Math.sign(car.target - car.y) * Math.min(step, Math.abs(car.target - car.y));
+      }
+    }
+    car.target = Math.min(car.target, max);
+    car.y = Math.min(car.y, max);
+    this.cars
+      .clear()
+      .roundRect(unitX(SHAFT_COL) + 6, -car.y * FLOOR_H + 5, CELL_W - 14, FLOOR_H - 8, 3)
+      .fill(COLOR.amber);
+  }
+
+  private drawPulse(scene: Scene): void {
+    const g = this.pulse.clear();
+    if (scene.pulses.length === 0) return;
+    const wave = this.reducedMotion ? 0.5 : (Math.sin(this.time * 3.2) + 1) / 2;
+    for (const p of scene.pulses) {
+      const w = p.width * CELL_W;
+      g.roundRect(unitX(p.col) - 2 - wave * 2, floorY(p.floor) - 1 - wave * 2, w + 2 + wave * 4, FLOOR_H + wave * 4, 6).stroke({
+        width: 2,
+        color: COLOR.amber,
+        alpha: 0.4 + wave * 0.6,
+      });
+    }
+  }
+
+  private stepFloaters(dt: number): void {
+    for (const f of this.floaters) {
+      f.age += dt;
+      const t = Math.min(1, f.age / 1.8);
+      f.text.position.set(f.x, f.y - (this.reducedMotion ? 8 : t * 16));
+      f.text.alpha = t < 0.7 ? 1 : 1 - (t - 0.7) / 0.3;
+    }
+    const done = this.floaters.filter((f) => f.age >= 1.8);
+    for (const f of done) f.text.destroy();
+    if (done.length) this.floaters = this.floaters.filter((f) => f.age < 1.8);
+  }
+}

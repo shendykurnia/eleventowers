@@ -1,0 +1,690 @@
+:root {
+  --navy: #1b2745;
+  --panel: #0f1730;
+  --panel-2: #18223f;
+  --line: #2a3866;
+  --amber: #f6b94b;
+  --teal: #4fd1b5;
+  --coral: #ff7a6b;
+  --text: #e8edfb;
+  --muted: #a9b6d9;
+  --safe-top: env(safe-area-inset-top, 0px);
+  --safe-bottom: env(safe-area-inset-bottom, 0px);
+}
+
+* {
+  box-sizing: border-box;
+}
+
+html,
+body {
+  margin: 0;
+  height: 100%;
+  background: var(--navy);
+  color: var(--text);
+  font-family: system-ui, -apple-system, 'Segoe UI', Roboto, sans-serif;
+  font-size: 14px;
+  line-height: 1.35;
+  overflow: hidden;
+  overscroll-behavior: none;
+  -webkit-user-select: none;
+  user-select: none;
+  -webkit-tap-highlight-color: transparent;
+}
+
+#app,
+#stage {
+  position: fixed;
+  inset: 0;
+}
+
+button {
+  font: inherit;
+  color: inherit;
+  border: 0;
+  background: none;
+  cursor: pointer;
+  touch-action: manipulation;
+}
+
+button:focus-visible {
+  outline: 2px solid var(--amber);
+  outline-offset: 2px;
+}
+
+.ui {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+}
+
+.muted {
+  color: var(--muted);
+}
+
+.small {
+  font-size: 12px;
+}
+
+/* ---------- top bar ---------- */
+
+.top {
+  position: absolute;
+  top: calc(8px + var(--safe-top));
+  left: 8px;
+  right: 8px;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  align-items: center;
+}
+
+.top > * {
+  pointer-events: auto;
+}
+
+.grow {
+  flex: 1;
+  pointer-events: none !important;
+}
+
+.break,
+.grow.two {
+  display: none;
+}
+
+.chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  height: 36px;
+  padding: 0 12px;
+  border-radius: 18px;
+  background: rgba(15, 23, 48, 0.9);
+  border: 1px solid var(--line);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+.chip span {
+  color: var(--muted);
+}
+
+.chip.icon {
+  width: 36px;
+  padding: 0;
+  justify-content: center;
+  color: var(--muted);
+}
+
+.coin {
+  width: 12px;
+  height: 12px;
+  border-radius: 50%;
+  background: var(--amber);
+}
+
+.counter b {
+  color: var(--amber);
+}
+
+.seg {
+  display: inline-flex;
+  height: 36px;
+  padding: 3px;
+  gap: 2px;
+  border-radius: 18px;
+  background: rgba(15, 23, 48, 0.9);
+  border: 1px solid var(--line);
+}
+
+.seg button {
+  min-width: 34px;
+  padding: 0 10px;
+  border-radius: 15px;
+  color: var(--muted);
+  font-weight: 600;
+  font-size: 13px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.seg button.on {
+  background: var(--amber);
+  color: var(--navy);
+}
+
+.menu {
+  position: absolute;
+  top: 44px;
+  right: 0;
+  padding: 12px;
+  width: 220px;
+  border-radius: 14px;
+  background: var(--panel);
+  border: 1px solid var(--line);
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.menuTitle {
+  font-weight: 700;
+}
+
+.menuTitle span {
+  color: var(--muted);
+  font-weight: 500;
+}
+
+/* ---------- buttons ---------- */
+
+.btn {
+  min-height: 44px;
+  padding: 0 16px;
+  border-radius: 12px;
+  background: var(--panel-2);
+  border: 1px solid var(--line);
+  font-weight: 600;
+  white-space: nowrap;
+}
+
+.btn.primary {
+  background: var(--amber);
+  border-color: var(--amber);
+  color: var(--navy);
+}
+
+.btn.danger {
+  color: var(--coral);
+}
+
+.btn:disabled {
+  opacity: 0.45;
+  cursor: default;
+}
+
+/* ---------- bottom: undo, preview strip, build tray ---------- */
+
+.bottom {
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  padding: 0 8px calc(8px + var(--safe-bottom));
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 6px;
+}
+
+.bottom > * {
+  pointer-events: auto;
+}
+
+.undo {
+  background: var(--panel);
+  min-height: 40px;
+  border-radius: 20px;
+}
+
+.strip {
+  width: 100%;
+  max-width: 560px;
+  display: flex;
+  gap: 10px;
+  align-items: center;
+  padding: 10px 10px 10px 14px;
+  border-radius: 16px;
+  background: rgba(15, 23, 48, 0.95);
+  border: 1px solid var(--line);
+}
+
+.stripText {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  font-size: 13px;
+}
+
+.stripText b {
+  font-size: 15px;
+}
+
+.predict {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin-top: 2px;
+}
+
+.reason {
+  color: var(--coral);
+  font-weight: 600;
+}
+
+.stripBtns {
+  display: flex;
+  gap: 6px;
+}
+
+.tray {
+  max-width: 100%;
+  display: flex;
+  gap: 6px;
+  padding: 6px;
+  overflow-x: auto;
+  scrollbar-width: none;
+  border-radius: 18px;
+  background: rgba(15, 23, 48, 0.92);
+  border: 1px solid var(--line);
+}
+
+.tray::-webkit-scrollbar {
+  display: none;
+}
+
+.card {
+  position: relative;
+  flex: none;
+  min-width: 78px;
+  height: 68px;
+  padding: 8px 10px 6px;
+  border-radius: 13px;
+  background: var(--panel-2);
+  border: 1.5px solid transparent;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: space-between;
+}
+
+.card .sw {
+  height: 14px;
+  border-radius: 3px;
+  box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.18);
+}
+
+.card .name {
+  font-size: 12px;
+  font-weight: 600;
+}
+
+.card .cost {
+  font-size: 11px;
+  color: var(--amber);
+  font-variant-numeric: tabular-nums;
+}
+
+.card.poor .cost {
+  color: var(--muted);
+}
+
+.card.poor .sw,
+.card.poor .name {
+  opacity: 0.55;
+}
+
+.card.sel {
+  border-color: var(--amber);
+  background: #223059;
+}
+
+.card.fresh::after {
+  content: '';
+  position: absolute;
+  top: 6px;
+  right: 6px;
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: var(--amber);
+}
+
+/* ---------- inspector ---------- */
+
+.sheet {
+  position: absolute;
+  left: 8px;
+  right: 8px;
+  bottom: calc(8px + var(--safe-bottom));
+  max-width: 560px;
+  margin: 0 auto;
+  padding: 12px;
+  border-radius: 18px;
+  background: rgba(15, 23, 48, 0.97);
+  border: 1px solid var(--line);
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  pointer-events: auto;
+}
+
+.sheet[hidden] {
+  display: none;
+}
+
+.sheetHead {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+
+.sheetTitle {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+}
+
+.sheetTitle b {
+  font-size: 16px;
+}
+
+.sheetTitle span {
+  font-size: 12.5px;
+}
+
+.sw.big {
+  width: 34px;
+  height: 34px;
+  border-radius: 8px;
+  box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.18);
+}
+
+.moodLine {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+}
+
+.moodLine span {
+  color: var(--muted);
+  font-size: 12.5px;
+}
+
+.moodLine.happy b {
+  color: var(--teal);
+}
+
+.moodLine.okay b {
+  color: var(--amber);
+}
+
+.moodLine.unhappy b,
+.warn {
+  color: var(--coral);
+}
+
+.warn {
+  font-weight: 600;
+}
+
+.factors {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.factors li {
+  display: grid;
+  grid-template-columns: 76px 1fr auto;
+  gap: 8px;
+  align-items: baseline;
+}
+
+.factors .fl {
+  font-weight: 600;
+}
+
+.factors .fd {
+  color: var(--muted);
+  font-size: 13px;
+}
+
+.factors b {
+  font-variant-numeric: tabular-nums;
+}
+
+.good {
+  color: var(--teal);
+}
+
+.bad {
+  color: var(--coral);
+}
+
+.earn b {
+  color: var(--amber);
+}
+
+.rentRow {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+}
+
+.sheetBtns {
+  display: flex;
+  gap: 8px;
+}
+
+.sheetBtns .btn {
+  flex: 1;
+}
+
+/* ---------- hints, ribbons, notes: they never take a tap ---------- */
+
+.hint {
+  position: absolute;
+  top: 0;
+  left: 0;
+  max-width: calc(100vw - 16px);
+  padding: 7px 12px;
+  border-radius: 14px;
+  background: var(--amber);
+  color: var(--navy);
+  font-weight: 600;
+  font-size: 13px;
+  box-shadow: 0 4px 14px rgba(5, 9, 22, 0.35);
+  opacity: 0;
+  transition: opacity 0.35s ease;
+  pointer-events: none;
+}
+
+.hint.show {
+  opacity: 1;
+}
+
+.hint::after {
+  content: '';
+  position: absolute;
+  left: var(--ax, 50%);
+  width: 10px;
+  height: 10px;
+  margin-left: -5px;
+  background: var(--amber);
+  transform: rotate(45deg);
+  display: none;
+}
+
+.hint[data-arrow='down']::after {
+  display: block;
+  bottom: -4px;
+}
+
+.hint[data-arrow='up']::after {
+  display: block;
+  top: -4px;
+}
+
+.hint.show[data-arrow='down'] {
+  animation: nudge-down 1.6s ease-in-out infinite;
+}
+
+.hint.show[data-arrow='up'] {
+  animation: nudge-up 1.6s ease-in-out infinite;
+}
+
+@keyframes nudge-down {
+  50% {
+    margin-top: -4px;
+  }
+}
+
+@keyframes nudge-up {
+  50% {
+    margin-top: 4px;
+  }
+}
+
+.ribbons {
+  position: absolute;
+  top: 92px;
+  left: 0;
+  right: 0;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 6px;
+}
+
+.ribbon {
+  padding: 6px 14px;
+  border-radius: 14px;
+  background: rgba(15, 23, 48, 0.92);
+  border: 1px solid var(--line);
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  animation: ribbon 5s ease forwards;
+}
+
+@keyframes ribbon {
+  0% {
+    opacity: 0;
+    transform: translateY(-8px);
+  }
+  8%,
+  85% {
+    opacity: 1;
+    transform: none;
+  }
+  100% {
+    opacity: 0;
+    transform: none;
+  }
+}
+
+.cashNote {
+  position: absolute;
+  padding: 4px 10px;
+  border-radius: 12px;
+  background: var(--amber);
+  color: var(--navy);
+  font-weight: 700;
+  font-size: 13px;
+  white-space: nowrap;
+  animation: cash-note 3.2s ease forwards;
+}
+
+@keyframes cash-note {
+  0% {
+    opacity: 0;
+    transform: translateY(8px);
+  }
+  12%,
+  80% {
+    opacity: 1;
+    transform: none;
+  }
+  100% {
+    opacity: 0;
+    transform: translateY(-6px);
+  }
+}
+
+/* ---------- layout by screen size ---------- */
+
+@media (max-width: 899px) {
+  .ui.inspecting .bottom {
+    display: none;
+  }
+}
+
+@media (max-width: 620px) {
+  /* Two rows: money, clock and menu on top; controls that unlock later underneath. */
+  .top > * {
+    order: 1;
+  }
+
+  .top .menuBtn {
+    order: 2;
+  }
+
+  .top .break {
+    display: block;
+    flex-basis: 100%;
+    height: 0;
+    order: 3;
+  }
+
+  .top #speed {
+    order: 4;
+  }
+
+  .top .grow.two {
+    display: block;
+    order: 5;
+  }
+
+  .top .counter {
+    order: 6;
+  }
+
+  .top .views {
+    order: 7;
+  }
+}
+
+@media (max-width: 480px) {
+  .strip {
+    flex-direction: column;
+    align-items: stretch;
+  }
+
+  .stripBtns .btn {
+    flex: 1;
+  }
+}
+
+@media (min-width: 900px) {
+  .sheet {
+    left: auto;
+    right: 12px;
+    top: calc(56px + var(--safe-top));
+    bottom: auto;
+    width: 320px;
+    margin: 0;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .hint.show[data-arrow] {
+    animation: none;
+  }
+
+  .hint {
+    transition: none;
+  }
+
+  .ribbon,
+  .cashNote {
+    animation-timing-function: step-end;
+  }
+}

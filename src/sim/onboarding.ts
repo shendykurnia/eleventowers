@@ -1,0 +1,154 @@
+// Features arrive one at a time. Each step fires when its trigger is met, or after a
+// while if the player takes another route, so nobody gets stuck. Nothing here blocks play.
+
+import { dayOf } from './clock';
+import { DEFS, TUNING as T } from './defs';
+import { elevatorTop } from './grid';
+import { factorValue, moodReport } from './mood';
+import { builtCount, occupiedCount, roomCount, tenantCount, towerOf, unitsOf } from './queries';
+import type { GameState, UnitKind } from './types';
+
+export type Feature = 'inspector' | 'speed' | 'previewFace' | 'previewTags' | 'noiseView' | 'moodView' | 'rentDial' | 'counter';
+
+export interface Step {
+  id: string;
+  /** This step waits for another one to have fired. */
+  after?: string;
+  /** Fires anyway this many game hours after `after`, if the trigger never comes. */
+  fallbackHours?: number;
+  trigger: (state: GameState) => boolean;
+  grant?: number;
+  kinds?: UnitKind[];
+  features?: Feature[];
+}
+
+/** About two real minutes at 1x. */
+const PATIENCE = 16;
+/** Chained steps keep at least this many game minutes apart, so unlocks never arrive in a burst. */
+const MIN_GAP = 120;
+
+function hasNoisyHome(state: GameState): boolean {
+  const units = unitsOf(state);
+  return units.some((u) => u.kind === 'apartment' && factorValue(moodReport(units, u), 'quiet') <= -T.noisyAt);
+}
+
+export const STEPS: Step[] = [
+  { id: 'start', trigger: () => true, kinds: ['apartment'] },
+  { id: 'firstHome', after: 'start', trigger: (s) => builtCount(s, 'apartment') >= 1 },
+  {
+    id: 'inspector',
+    after: 'firstHome',
+    fallbackHours: PATIENCE,
+    trigger: (s) => occupiedCount(s, 'apartment') >= 2,
+    features: ['inspector'],
+  },
+  {
+    id: 'office',
+    after: 'inspector',
+    fallbackHours: PATIENCE,
+    trigger: (s) => occupiedCount(s, 'apartment') >= 3,
+    grant: 36_000,
+    kinds: ['office'],
+    features: ['previewFace'],
+  },
+  {
+    id: 'speed',
+    after: 'firstHome',
+    fallbackHours: 24,
+    trigger: (s) => s.lowCashSince !== null && s.minute - s.lowCashSince >= 120,
+    features: ['speed'],
+  },
+  {
+    id: 'cafe',
+    after: 'office',
+    fallbackHours: PATIENCE,
+    trigger: (s) => occupiedCount(s, 'office') >= 1,
+    grant: 30_000,
+    kinds: ['cafe'],
+  },
+  {
+    id: 'elevator',
+    after: 'cafe',
+    fallbackHours: PATIENCE,
+    trigger: (s) => unitsOf(s).some((u) => u.floor >= 3 && u.kind !== 'elevator'),
+    grant: 20_000,
+    kinds: ['elevator'],
+  },
+  {
+    id: 'restaurant',
+    after: 'elevator',
+    fallbackHours: PATIENCE,
+    trigger: (s) => tenantCount(s) >= 8 && elevatorTop(unitsOf(s)) >= 5,
+    grant: 45_000,
+    kinds: ['restaurant'],
+    features: ['previewTags'],
+  },
+  { id: 'noise', after: 'restaurant', fallbackHours: PATIENCE, trigger: hasNoisyHome, features: ['noiseView'] },
+  {
+    id: 'garden',
+    after: 'noise',
+    fallbackHours: 8,
+    trigger: (s) => unitsOf(s).some((u) => u.noticeDays > 0),
+    grant: 24_000,
+    kinds: ['garden'],
+  },
+  {
+    id: 'gym',
+    after: 'garden',
+    fallbackHours: PATIENCE,
+    trigger: (s) => tenantCount(s) >= 12,
+    grant: 35_000,
+    kinds: ['gym'],
+  },
+  { id: 'moodView', after: 'inspector', trigger: (s) => roomCount(s) >= 15 || dayOf(s.minute) >= 4, features: ['moodView'] },
+  {
+    id: 'rentDial',
+    after: 'gym',
+    fallbackHours: PATIENCE,
+    trigger: (s) => (['apartment', 'office', 'cafe', 'restaurant', 'garden', 'gym'] as UnitKind[]).every((k) => builtCount(s, k) > 0),
+    features: ['rentDial'],
+  },
+  { id: 'toppedOut', trigger: (s) => towerOf(s).toppedOut, features: ['counter'] },
+];
+
+export function isUnlocked(state: GameState, stepId: string): boolean {
+  return stepId in state.unlocked;
+}
+
+export function kindUnlocked(state: GameState, kind: UnitKind): boolean {
+  return STEPS.some((s) => s.kinds?.includes(kind) && isUnlocked(state, s.id));
+}
+
+export function hasFeature(state: GameState, feature: Feature): boolean {
+  return STEPS.some((s) => s.features?.includes(feature) && isUnlocked(state, s.id));
+}
+
+/** The cheapest thing the player could build right now. */
+export function cheapestCost(state: GameState): number {
+  let min = Infinity;
+  for (const step of STEPS) {
+    if (!isUnlocked(state, step.id)) continue;
+    for (const kind of step.kinds ?? []) min = Math.min(min, DEFS[kind].cost);
+  }
+  return min;
+}
+
+/** Fires any steps that are due. Safe to call often. */
+export function checkOnboarding(state: GameState): void {
+  for (const step of STEPS) {
+    if (isUnlocked(state, step.id)) continue;
+    let since = 0;
+    if (step.after) {
+      if (!isUnlocked(state, step.after)) continue;
+      since = state.minute - state.unlocked[step.after];
+      if (step.id !== 'firstHome' && since < MIN_GAP) continue;
+    }
+    const byTrigger = step.trigger(state);
+    const byPatience = step.fallbackHours !== undefined && since >= step.fallbackHours * 60;
+    if (!byTrigger && !byPatience) continue;
+    state.unlocked[step.id] = state.minute;
+    const grant = step.grant ?? 0;
+    state.cash += grant;
+    if (step.id !== 'start') state.events.push({ type: 'unlock', step: step.id, grant, byTrigger });
+  }
+}

@@ -1,0 +1,348 @@
+// The DOM layer over the tower: top bar, build tray, inspector, hints.
+// It shows only what has been unlocked so far, so the first screen stays almost empty.
+
+import { clockText, dayOf } from '../sim/clock';
+import { BUILD_ORDER, DEFS, RENT } from '../sim/defs';
+import { moveCost, refundFor } from '../sim/game';
+import { canRemove, unitLabel } from '../sim/grid';
+import { faceOf, type Face } from '../sim/mood';
+import { hasFeature, kindUnlocked } from '../sim/onboarding';
+import { builtCount, dailyIncome, needsTenant, unitsOf } from '../sim/queries';
+import type { GameState, MoodReport, PlaceCheck, RentLevel, Unit, UnitKind } from '../sim/types';
+import { UNIT_COLOR, type Insets, type Overlay } from '../render/towerView';
+import { esc, hex, money, short, signed } from './format';
+import type { HintDef } from './hints';
+
+export interface UiModel {
+  state: GameState;
+  speed: number;
+  overlay: Overlay;
+  mode: 'idle' | 'build' | 'move';
+  /** The kind being placed or moved. */
+  kind: UnitKind | null;
+  check: PlaceCheck | null;
+  /** How the unit being placed would feel where the ghost is. */
+  preview: MoodReport | null;
+  selected: Unit | null;
+  selectedReport: MoodReport | null;
+  undo: boolean;
+  confirmDemolish: boolean;
+  menuOpen: boolean;
+  confirmReset: boolean;
+}
+
+export type Act = (name: string, arg: string) => void;
+
+const PAUSE = '<svg width="12" height="12" viewBox="0 0 12 12" aria-hidden="true"><rect x="2" y="1.5" width="3" height="9" rx="1" fill="currentColor"/><rect x="7" y="1.5" width="3" height="9" rx="1" fill="currentColor"/></svg>';
+const DOTS = '<svg width="16" height="16" viewBox="0 0 16 16" aria-hidden="true"><circle cx="3" cy="8" r="1.6" fill="currentColor"/><circle cx="8" cy="8" r="1.6" fill="currentColor"/><circle cx="13" cy="8" r="1.6" fill="currentColor"/></svg>';
+const CLOSE = '<svg width="14" height="14" viewBox="0 0 14 14" aria-hidden="true"><path d="M3 3l8 8M11 3l-8 8" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg>';
+
+function faceSvg(face: Face, size = 26): string {
+  const fill = face === 'happy' ? '#4FD1B5' : face === 'okay' ? '#F6B94B' : '#FF7A6B';
+  const mouth = face === 'happy' ? 'M8 14 Q12 18.5 16 14' : face === 'okay' ? 'M8.5 15.5 H15.5' : 'M8 17 Q12 13 16 17';
+  return `<svg class="face" width="${size}" height="${size}" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="11" fill="${fill}"/><circle cx="8.5" cy="9.5" r="1.4" fill="#1B2745"/><circle cx="15.5" cy="9.5" r="1.4" fill="#1B2745"/><path d="${mouth}" stroke="#1B2745" stroke-width="1.8" fill="none" stroke-linecap="round"/></svg>`;
+}
+
+function feeling(kind: UnitKind, face: Face): string {
+  if (DEFS[kind].role === 'business') return face === 'happy' ? 'busy' : face === 'okay' ? 'steady' : 'slow';
+  return face;
+}
+
+function capital(text: string): string {
+  return text.charAt(0).toUpperCase() + text.slice(1);
+}
+
+function make(tag: string, className: string, parent: HTMLElement): HTMLElement {
+  const el = document.createElement(tag);
+  el.className = className;
+  parent.appendChild(el);
+  return el;
+}
+
+export class Ui {
+  private root: HTMLElement;
+  private top: HTMLElement;
+  private bottom: HTMLElement;
+  private sheet: HTMLElement;
+  private hint: HTMLElement;
+  private ribbonBox: HTMLElement;
+  private cache = new Map<HTMLElement, string>();
+  private hintDef: HintDef | null = null;
+  private model: UiModel | null = null;
+
+  constructor(parent: HTMLElement, act: Act) {
+    this.root = make('div', 'ui', parent);
+    this.top = make('div', 'top', this.root);
+    this.ribbonBox = make('div', 'ribbons', this.root);
+    this.bottom = make('div', 'bottom', this.root);
+    this.sheet = make('div', 'sheet', this.root);
+    this.hint = make('div', 'hint', this.root);
+    this.hint.setAttribute('role', 'status');
+    this.hint.setAttribute('aria-live', 'polite');
+    this.sheet.hidden = true;
+
+    this.root.addEventListener('click', (e) => {
+      const target = (e.target as HTMLElement).closest<HTMLElement>('[data-act]');
+      if (!target || (target as HTMLButtonElement).disabled) return;
+      act(target.dataset.act!, target.dataset.arg ?? '');
+    });
+  }
+
+  private set(el: HTMLElement, html: string): void {
+    if (this.cache.get(el) === html) return;
+    this.cache.set(el, html);
+    el.innerHTML = html;
+  }
+
+  render(m: UiModel): void {
+    this.model = m;
+    this.set(this.top, this.topHtml(m));
+    this.set(this.bottom, this.bottomHtml(m));
+    const sheet = m.mode === 'idle' && m.selected ? this.sheetHtml(m, m.selected) : '';
+    this.set(this.sheet, sheet);
+    this.sheet.hidden = sheet === '';
+    this.root.classList.toggle('inspecting', sheet !== '');
+    this.ribbonBox.style.top = `${Math.round(this.top.getBoundingClientRect().bottom + 48)}px`;
+    this.tick(m.state);
+  }
+
+  /** Cheap per-frame updates: the numbers that never stop moving. */
+  tick(state: GameState): void {
+    const cash = document.getElementById('cashText');
+    const day = document.getElementById('dayText');
+    const clock = document.getElementById('clockText');
+    if (cash) cash.textContent = money(state.cash);
+    if (day) day.textContent = `Day ${dayOf(state.minute)}`;
+    if (clock) clock.textContent = clockText(state.minute);
+    this.placeHint();
+  }
+
+  // ---------- top bar ----------
+
+  private topHtml(m: UiModel): string {
+    const s = m.state;
+    const parts: string[] = [];
+    parts.push('<div class="chip cash" id="cash"><i class="coin"></i><b id="cashText"></b></div>');
+    parts.push('<div class="chip" id="clock"><span id="dayText"></span><b id="clockText"></b></div>');
+    if (hasFeature(s, 'speed')) {
+      const buttons = [0, 1, 2, 3]
+        .map((n) => {
+          const label = n === 0 ? 'Pause' : `Speed ${n}x`;
+          return `<button data-act="speed" data-arg="${n}" class="${m.speed === n ? 'on' : ''}" aria-label="${label}" aria-pressed="${m.speed === n}">${n === 0 ? PAUSE : `${n}x`}</button>`;
+        })
+        .join('');
+      parts.push(`<div class="seg" id="speed">${buttons}</div>`);
+    }
+    parts.push('<span class="grow"></span><span class="break"></span><span class="grow two"></span>');
+    if (hasFeature(s, 'counter')) parts.push('<div class="chip counter" title="Towers topped out"><b>1/11</b></div>');
+    const views: string[] = [];
+    for (const v of ['noise', 'mood'] as const) {
+      if (!hasFeature(s, v === 'noise' ? 'noiseView' : 'moodView')) continue;
+      views.push(`<button id="view-${v}" data-act="view" data-arg="${v}" class="${m.overlay === v ? 'on' : ''}" aria-pressed="${m.overlay === v}">${capital(v)}</button>`);
+    }
+    if (views.length) parts.push(`<div class="seg views">${views.join('')}</div>`);
+    parts.push(`<button class="chip icon menuBtn" data-act="menu" aria-label="Menu" aria-expanded="${m.menuOpen}">${DOTS}</button>`);
+    if (m.menuOpen) {
+      parts.push(
+        `<div class="menu"><div class="menuTitle">Eleven Towers <span>prototype</span></div><button class="btn" data-act="reset">${m.confirmReset ? 'Tap again to start over' : 'Start over'}</button></div>`,
+      );
+    }
+    return parts.join('');
+  }
+
+  // ---------- build tray ----------
+
+  private predictHtml(m: UiModel): string {
+    if (!m.preview || !m.kind || !hasFeature(m.state, 'previewFace')) return '';
+    const face = faceOf(m.preview.total);
+    const lines = m.preview.factors
+      .filter((f) => f.value !== 0)
+      .map((f) => `${f.label} ${signed(f.value)}`)
+      .join(' · ');
+    return `<span class="predict">${faceSvg(face, 18)}<span>Would be ${feeling(m.kind, face)} here${lines ? ` · ${esc(lines)}` : ''}</span></span>`;
+  }
+
+  private bottomHtml(m: UiModel): string {
+    const s = m.state;
+    const parts: string[] = [];
+    if (m.undo) parts.push('<button class="btn undo" data-act="undo">Undo</button>');
+    if (m.mode !== 'idle' && m.kind) {
+      const def = DEFS[m.kind];
+      const moving = m.mode === 'move';
+      const ok = !!m.check?.ok;
+      const reason = !ok && m.check?.reason ? `<span class="reason">${esc(m.check.reason)}</span>` : '';
+      const price = moving && m.selected ? moveCost(m.selected) : def.cost;
+      parts.push(
+        `<div class="strip"><div class="stripText"><b>${moving ? `Move ${esc(def.name)}` : esc(def.name)}</b><span class="muted">${esc(def.likes)}</span>${this.predictHtml(m)}${reason}</div>` +
+          `<div class="stripBtns"><button class="btn primary" id="placeBtn" data-act="place" ${ok ? '' : 'disabled'}>${moving ? 'Move' : 'Place'} · ${short(price)}</button>` +
+          `<button class="btn" data-act="done">${moving ? 'Cancel' : 'Done'}</button></div></div>`,
+      );
+    }
+    if (m.mode !== 'move') {
+      const cards = BUILD_ORDER.filter((k) => kindUnlocked(s, k))
+        .map((k) => {
+          const def = DEFS[k];
+          const cls = ['card'];
+          if (m.mode === 'build' && m.kind === k) cls.push('sel');
+          if (s.cash < def.cost) cls.push('poor');
+          if (k !== 'apartment' && builtCount(s, k) === 0) cls.push('fresh');
+          return (
+            `<button class="${cls.join(' ')}" id="card-${k}" data-act="pick" data-arg="${k}" aria-pressed="${m.kind === k && m.mode === 'build'}">` +
+            `<span class="sw" style="width:${10 + def.width * 9}px;background:${hex(UNIT_COLOR[k])}"></span>` +
+            `<span class="name">${esc(def.name)}</span><span class="cost">${short(def.cost)}</span></button>`
+          );
+        })
+        .join('');
+      parts.push(`<div class="tray" role="toolbar" aria-label="Build">${cards}</div>`);
+    }
+    return parts.join('');
+  }
+
+  // ---------- inspector ----------
+
+  private sheetHtml(m: UiModel, u: Unit): string {
+    const s = m.state;
+    const units = unitsOf(s);
+    const def = DEFS[u.kind];
+    const report = m.selectedReport;
+    const showNumbers = hasFeature(s, 'moodView');
+    const parts: string[] = [];
+
+    const vacant = needsTenant(u.kind) && !u.tenant;
+    const mood = report ? (vacant ? report.total : Math.round(u.mood)) : null;
+    const face = mood === null ? null : faceOf(mood);
+    const title = u.kind === 'elevator' ? `Elevator, floor ${u.floor}` : `${def.name} ${unitLabel(units, u)}`;
+    let sub = def.likes;
+    if (needsTenant(u.kind)) {
+      if (u.tenant) sub = `${u.tenant.name} · here since day ${u.tenant.sinceDay}`;
+      else if (mood! >= 60) sub = 'Empty. Someone will take it soon.';
+      else if (mood! >= 40) sub = 'Empty. It may take a while to fill.';
+      else sub = 'Empty. Hardly anyone wants this spot.';
+    }
+    parts.push(
+      `<div class="sheetHead">${face ? faceSvg(face, 34) : `<span class="sw big" style="background:${hex(UNIT_COLOR[u.kind])}"></span>`}` +
+        `<div class="sheetTitle"><b>${esc(title)}</b><span class="muted">${esc(sub)}</span></div>` +
+        `<button class="chip icon" data-act="close" aria-label="Close">${CLOSE}</button></div>`,
+    );
+
+    if (report && face && mood !== null) {
+      const word = vacant ? `Would be ${feeling(u.kind, face)}` : capital(feeling(u.kind, face));
+      parts.push(`<div class="moodLine ${face}"><b>${word}</b>${showNumbers ? `<span>${mood} of 100</span>` : ''}</div>`);
+      if (u.noticeDays > 0) parts.push(`<div class="warn">Leaving in ${u.noticeDays} ${u.noticeDays === 1 ? 'day' : 'days'} unless things improve.</div>`);
+      const rows = report.factors
+        .filter((f) => f.value !== 0)
+        .map((f) => `<li><span class="fl">${esc(f.label)}</span><span class="fd">${esc(f.detail)}</span><b class="${f.value > 0 ? 'good' : 'bad'}">${signed(f.value)}</b></li>`)
+        .join('');
+      parts.push(rows ? `<ul class="factors">${rows}</ul>` : '<div class="muted small">Nothing here is helping or hurting yet.</div>');
+    }
+
+    if (def.income > 0) {
+      const earning = dailyIncome(u);
+      parts.push(`<div class="earn">${earning > 0 ? `Earning <b>${money(earning)}</b> a day` : 'Earning nothing while empty'}</div>`);
+    } else if (def.upkeep > 0) {
+      parts.push(`<div class="earn">Costs <b>${money(def.upkeep)}</b> a day to run</div>`);
+    }
+
+    if (needsTenant(u.kind) && hasFeature(s, 'rentDial')) {
+      const buttons = (Object.keys(RENT) as RentLevel[])
+        .map((level) => `<button data-act="rent" data-arg="${level}" class="${u.rent === level ? 'on' : ''}" aria-pressed="${u.rent === level}">${RENT[level].label}</button>`)
+        .join('');
+      parts.push(`<div class="rentRow"><span class="muted">Rent</span><div class="seg">${buttons}</div></div>`);
+    }
+
+    const removable = canRemove(units, u);
+    const actions: string[] = [];
+    if (u.kind !== 'elevator') actions.push(`<button class="btn" data-act="move" ${removable.ok ? '' : 'disabled'}>Move · ${short(moveCost(u))}</button>`);
+    actions.push(
+      `<button class="btn danger" data-act="demolish" ${removable.ok ? '' : 'disabled'}>${m.confirmDemolish ? 'Tap again to demolish' : `Demolish · +${short(refundFor(u))}`}</button>`,
+    );
+    parts.push(`<div class="sheetBtns">${actions.join('')}</div>`);
+    if (!removable.ok && removable.reason) parts.push(`<div class="muted small">${esc(removable.reason)}</div>`);
+    return parts.join('');
+  }
+
+  // ---------- hints, ribbons, floats ----------
+
+  setHint(def: HintDef | null): void {
+    if (def === this.hintDef) return;
+    this.hintDef = def;
+    // The old words stay in place while the pill fades out.
+    if (def) this.hint.textContent = def.text;
+    this.hint.classList.toggle('show', !!def);
+  }
+
+  private anchorEl(): HTMLElement | null {
+    const a = this.hintDef?.anchor;
+    if (!a || a === 'line') return null;
+    if (a === 'place') return document.getElementById('placeBtn');
+    if (a === 'clock') return document.getElementById('speed') ?? document.getElementById('clock');
+    if (a.startsWith('view:')) return document.getElementById(`view-${a.slice(5)}`);
+    return document.getElementById(`card-${a.slice(6)}`);
+  }
+
+  private placeHint(): void {
+    if (!this.hintDef) return;
+    const W = window.innerWidth;
+    const hw = this.hint.offsetWidth;
+    const hh = this.hint.offsetHeight;
+    const topBar = this.top.getBoundingClientRect();
+    const el = this.anchorEl();
+    let x = W / 2;
+    let y = topBar.bottom + 10;
+    let arrow: 'none' | 'up' | 'down' = 'none';
+    if (el && el.offsetParent !== null) {
+      const r = el.getBoundingClientRect();
+      // Sit above the whole preview strip, so its words stay readable.
+      const box = (el.closest('.strip') ?? el).getBoundingClientRect();
+      x = r.left + r.width / 2;
+      if (r.top > window.innerHeight / 2) {
+        y = box.top - hh - 10;
+        arrow = 'down';
+      } else {
+        y = r.bottom + 10;
+        arrow = 'up';
+      }
+    }
+    const left = Math.max(8, Math.min(W - hw - 8, x - hw / 2));
+    this.hint.style.transform = `translate(${Math.round(left)}px, ${Math.round(y)}px)`;
+    this.hint.style.setProperty('--ax', `${Math.round(Math.max(14, Math.min(hw - 14, x - left)))}px`);
+    this.hint.dataset.arrow = arrow;
+  }
+
+  /** A line that slides in under the top bar and leaves by itself. */
+  ribbon(text: string): void {
+    const el = make('div', 'ribbon', this.ribbonBox);
+    el.textContent = text;
+    el.addEventListener('animationend', () => el.remove());
+    window.setTimeout(() => el.remove(), 6000);
+  }
+
+  /** A small note that rises from the cash counter. */
+  cashNote(text: string): void {
+    const cash = document.getElementById('cash');
+    if (!cash) return;
+    const r = cash.getBoundingClientRect();
+    const el = make('div', 'cashNote', this.root);
+    el.textContent = text;
+    el.style.left = `${Math.round(r.left)}px`;
+    el.style.top = `${Math.round(r.bottom + 4)}px`;
+    el.addEventListener('animationend', () => el.remove());
+    window.setTimeout(() => el.remove(), 4000);
+  }
+
+  /** Room the tower should leave clear for the panels. */
+  insets(): Insets {
+    const H = window.innerHeight;
+    const wide = window.innerWidth >= 900;
+    const top = this.top.getBoundingClientRect().bottom + 44;
+    let bottom = H - this.bottom.getBoundingClientRect().top + 10;
+    let right = 0;
+    if (!this.sheet.hidden) {
+      const r = this.sheet.getBoundingClientRect();
+      if (wide) right = window.innerWidth - r.left + 8;
+      else bottom = H - r.top + 10;
+    }
+    if (this.model === null) bottom = 110;
+    return { top, right, bottom: Math.max(20, bottom), left: 0 };
+  }
+}
