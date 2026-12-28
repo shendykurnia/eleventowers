@@ -29,6 +29,8 @@ Features unlock one at a time as you play (`src/sim/onboarding.ts`), each with a
 
 ## Deploy
 
+Every push to `main` deploys to https://eleventowers.vercel.app through Vercel's GitHub connection. To deploy by hand instead:
+
 ```bash
 npx vercel deploy --prod
 ```
