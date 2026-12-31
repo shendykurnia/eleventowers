@@ -251,4 +251,13 @@ export const TUNING = {
 
   /** Reaching this floor "tops out" the tower. */
   topOutFloor: 11,
+
+  /** Days a family has to stay for the Old Friends photo. */
+  oldFriendDays: 10,
+  // Money photos. A full 11-floor tower earns about $202k a day and $13k in its best hour;
+  // 15 floors reach about $285k and $18k. Deposits count, so a lucky hour of move-ins gets
+  // one ordinary tower in six to $18k.
+  bigDay: 200_000,
+  busyHour: 18_000,
+  goldenWeek: 1_750_000,
 };

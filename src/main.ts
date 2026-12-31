@@ -2,6 +2,7 @@
 
 import './styles.css';
 import { applyAction, chooseAction, type BotAction } from './sim/bot';
+import { award, loadAlbum, openWall, photoDef, saveAlbum, type Moment } from './sim/album';
 import { hourOf } from './sim/clock';
 import { DEFS, TUNING } from './sim/defs';
 import { addCar, advance, canMove, createGame, demolish, move, moveCost, place, removeCar, setRent, undoLift, upgradeLift } from './sim/game';
@@ -71,6 +72,8 @@ async function start(): Promise<void> {
   window.addEventListener('pointerdown', () => sound.wake(), true);
   window.addEventListener('keydown', () => sound.wake(), true);
   let state: GameState = loadGame(store) ?? createGame(newSeed());
+  /** Photos on the lobby wall. They belong to the player, not to one tower. */
+  const album = loadAlbum(store);
 
   // What the player is doing right now. None of this is saved.
   let speed = 1;
@@ -86,6 +89,13 @@ async function start(): Promise<void> {
   let confirmDemolishUntil = 0;
   let confirmResetUntil = 0;
   let menuOpen = false;
+  let wallOpen = false;
+  /** How many of the photos on screen are being seen for the first time. */
+  let wallNew = 0;
+  /** New photos waiting to be pointed out, one at a time. */
+  let toShow: Moment[] = [];
+  let nextShowAt = 0;
+  let flash: { slot: Slot; until: number } | null = null;
   let hints = new HintQueue();
   let hint: HintDef | null = null;
   let dirty = true;
@@ -163,6 +173,7 @@ async function start(): Promise<void> {
     mode = 'build';
     kind = k;
     selectedId = null;
+    wallOpen = false;
     ghost = suggestSpot(units(), k) ?? { floor: 2, col: k === 'elevator' ? SHAFT_COL : 0 };
     dirty = true;
   }
@@ -211,6 +222,11 @@ async function start(): Promise<void> {
     }
     if (phase !== 'tap' || !cell) return;
     const hit = unitAt(units(), cell.floor, cell.col);
+    if (hit?.kind === 'lobby' && album.open) {
+      sound.play('tap');
+      return toggleWall(!wallOpen);
+    }
+    if (wallOpen) toggleWall(false);
     const next = hit && hit.kind !== 'lobby' && hasFeature(state, 'inspector') && hit.id !== selectedId ? hit.id : null;
     if (next !== selectedId) {
       selectedId = next;
@@ -219,6 +235,34 @@ async function start(): Promise<void> {
       dirty = true;
     }
   };
+
+  // ---------- the lobby wall ----------
+
+  function toggleWall(open: boolean): void {
+    wallOpen = open;
+    wallNew = open ? album.fresh : 0;
+    if (open) {
+      selectedId = null;
+      if (album.fresh > 0) {
+        album.fresh = 0;
+        saveAlbum(album, store);
+      }
+    }
+    dirty = true;
+  }
+
+  /** Points out one new photo: its room glows, its name floats up, and a line says so. */
+  function showPhoto(m: Moment): void {
+    const name = photoDef(m.photo).name;
+    const unit = findUnit(state, m.unitId);
+    if (unit) {
+      flash = { slot: slotOf(unit), until: now + 4 };
+      view.floatText(slotOf(unit), name);
+    }
+    ui.ribbon(`New photo: ${name}`);
+    sound.play('photo');
+    dirty = true;
+  }
 
   // ---------- watch mode ----------
 
@@ -229,6 +273,9 @@ async function start(): Promise<void> {
     undo = null;
     liftUndoUntil = 0;
     menuOpen = false;
+    wallOpen = false;
+    toShow = [];
+    flash = null;
     confirmDemolishUntil = 0;
     confirmResetUntil = 0;
     hint = null;
@@ -365,6 +412,11 @@ async function start(): Promise<void> {
         break;
       case 'close':
         selectedId = null;
+        if (wallOpen) toggleWall(false);
+        break;
+      case 'wall':
+        if (mode !== 'idle') leaveMode();
+        toggleWall(true);
         break;
       case 'move': {
         const unit = selected();
@@ -448,6 +500,9 @@ async function start(): Promise<void> {
           undo = null;
           speedTouched = false;
           menuOpen = false;
+          wallOpen = false;
+          toShow = [];
+          flash = null;
           hints = new HintQueue();
           lastHour = -1;
           leaveMode();
@@ -463,6 +518,7 @@ async function start(): Promise<void> {
       if (menuOpen) menuOpen = false;
       else if (own) return;
       else if (mode !== 'idle') leaveMode();
+      else if (wallOpen) toggleWall(false);
       else selectedId = null;
       dirty = true;
     } else if (e.key === 'Enter' && mode !== 'idle' && !own) {
@@ -492,6 +548,7 @@ async function start(): Promise<void> {
 
   function drainEvents(): void {
     if (state.events.length === 0) return;
+    const seen: Moment[] = [];
     for (const e of state.events) {
       if (e.type === 'movein') {
         const unit = findUnit(state, e.unitId);
@@ -521,8 +578,13 @@ async function start(): Promise<void> {
           overlay = 'noise';
           bot.noiseOffAt = bot.clock + BOT.lookAtNoise;
         }
+      } else if (e.type === 'moment') {
+        seen.push(e);
+      } else if (e.type === 'unlock' && e.step === 'album' && !openWall(album, state)) {
+        // The wall is still there from an earlier tower, so there is nothing to announce.
       } else if (e.type === 'unlock') {
-        sound.play('unlock');
+        if (e.step === 'album') saveAlbum(album, store);
+        sound.play(e.step === 'album' ? 'photo' : 'unlock');
         if (e.grant > 0) {
           ui.cashNote(`City grant +${short(e.grant)}`);
           sound.play('grant', 0.5);
@@ -543,6 +605,18 @@ async function start(): Promise<void> {
     }
     state.events = [];
     dirty = true;
+    // Only the player's own game earns photos.
+    const fresh = own ? [] : award(album, seen);
+    if (fresh.length) {
+      if (wallOpen) {
+        // Already looking at the wall: they appear in place.
+        wallNew += fresh.length;
+        album.fresh = 0;
+      }
+      saveAlbum(album, store);
+      if (toShow.length === 0) nextShowAt = Math.max(nextShowAt, now + 1.5);
+      toShow.push(...fresh);
+    }
   }
 
   // ---------- drawing ----------
@@ -620,11 +694,13 @@ async function start(): Promise<void> {
       liftedId: mode === 'move' ? selectedId : null,
       ghost: ghost && kind ? { kind, floor: ghost.floor, col: ghost.col, ok: !!check?.ok } : null,
       tags,
-      pulses: pulse && mode === 'idle' ? [pulse] : [],
+      pulses: mode === 'idle' ? [pulse, flash?.slot ?? null].filter((p) => p !== null) : [],
       speed,
       cars: state.towers[0].cars,
       lift: state.towers[0].lift,
       flag: state.towers[0].toppedOut,
+      photos: own ? 0 : album.photos.length,
+      photoNew: !own && album.fresh > 0,
     });
     ui.render({
       state,
@@ -644,6 +720,8 @@ async function start(): Promise<void> {
       musicOn: sound.musicOn,
       sfxOn: sound.sfxOn,
       zoomed: view.zoomed,
+      hasWall: album.open,
+      wall: wallOpen ? { album, isNew: wallNew } : null,
       speedShown: speedShown(),
       watch: own ? { say: bot.say, done: bot.done } : null,
     });
@@ -652,7 +730,7 @@ async function start(): Promise<void> {
   }
 
   function hintContext(): HintContext {
-    return { state, buildKind: mode === 'build' ? kind : null, selectedId, overlay, speedTouched };
+    return { state, buildKind: mode === 'build' ? kind : null, selectedId, overlay, speedTouched, wallOpen };
   }
 
   /** Everything that happens in one slice of real time. */
@@ -670,6 +748,14 @@ async function start(): Promise<void> {
     }
     if (liftUndoUntil && now >= liftUndoUntil) {
       liftUndoUntil = 0;
+      dirty = true;
+    }
+    if (toShow.length && now >= nextShowAt) {
+      showPhoto(toShow.shift()!);
+      nextShowAt = now + 7;
+    }
+    if (flash && now >= flash.until) {
+      flash = null;
       dirty = true;
     }
     if (undo && (now >= undo.until || !findUnit(state, undo.id))) {
@@ -740,6 +826,7 @@ async function start(): Promise<void> {
         dirty = true;
       },
       sound,
+      album,
       people: () => view.crowdSummary(),
       get watch() {
         return own ? { ...bot, own: own.state } : null;

@@ -17,6 +17,8 @@ export interface HintContext {
   selectedId: number | null;
   overlay: Overlay;
   speedTouched: boolean;
+  /** The lobby wall is on screen. */
+  wallOpen: boolean;
 }
 
 export interface HintDef {
@@ -153,6 +155,14 @@ export const HINTS: Record<string, HintDef> = {
     ttl: 12,
     done: (c) => unitsOf(c.state).some((u) => u.rent !== 'normal'),
   },
+  album: {
+    id: 'album',
+    text: 'A photo went up in the lobby',
+    anchor: 'line',
+    ttl: 20,
+    done: (c) => c.wallOpen,
+    pulse: () => ({ floor: 1, col: 0, width: SHAFT_COL }),
+  },
   toppedOut: { id: 'toppedOut', text: 'Tower 1 topped out. Ten more plots are waiting', anchor: 'line', ttl: 12, done: () => false },
 };
 
@@ -176,6 +186,7 @@ export const STEP_HINTS: Record<string, string[]> = {
   moodView: ['moodView'],
   rentDial: ['rentDial'],
   toppedOut: ['toppedOut'],
+  album: ['album'],
 };
 
 /** Hints wait at least this many seconds between one starting and the next. */

@@ -12,6 +12,8 @@ import type { GameState, MoodReport, PlaceCheck, RentLevel, Unit, UnitKind } fro
 import { UNIT_COLOR, type Insets, type Overlay } from '../render/towerView';
 import { esc, hex, money, short, signed } from './format';
 import type { HintDef } from './hints';
+import { wallHtml } from './photos';
+import type { Album } from '../sim/album';
 
 export interface UiModel {
   state: GameState;
@@ -37,6 +39,10 @@ export interface UiModel {
   zoomed: boolean;
   /** Whether the speed buttons show. While watching, this follows the player's own game. */
   speedShown: boolean;
+  /** Photos exist, so the menu offers the lobby wall. */
+  hasWall: boolean;
+  /** The lobby wall, while it is on screen, and how many of its newest photos are unseen. */
+  wall: { album: Album; isNew: number } | null;
   /** Set while a bot is playing a game of its own for the player to watch. */
   watch: { say: string; done: boolean } | null;
 }
@@ -80,6 +86,7 @@ export class Ui {
   private cache = new Map<HTMLElement, string>();
   private hintDef: HintDef | null = null;
   private model: UiModel | null = null;
+  private lastBottom = 110;
 
   constructor(parent: HTMLElement, act: Act) {
     this.root = make('div', 'ui', parent);
@@ -109,9 +116,11 @@ export class Ui {
     this.model = m;
     this.set(this.top, this.topHtml(m));
     this.set(this.bottom, this.bottomHtml(m));
-    const sheet = m.mode === 'idle' && m.selected && !m.watch ? this.sheetHtml(m, m.selected) : '';
+    const closeBtn = `<button class="chip icon" data-act="close" aria-label="Close">${CLOSE}</button>`;
+    const sheet = m.mode !== 'idle' || m.watch ? '' : m.wall ? wallHtml(m.wall.album, m.wall.isNew, closeBtn) : m.selected ? this.sheetHtml(m, m.selected) : '';
     this.set(this.sheet, sheet);
     this.sheet.hidden = sheet === '';
+    this.sheet.classList.toggle('photos', !!m.wall);
     this.root.classList.toggle('inspecting', sheet !== '');
     this.root.classList.toggle('watching', !!m.watch);
     this.ribbonBox.style.top = `${Math.round(this.top.getBoundingClientRect().bottom + 48)}px`;
@@ -162,7 +171,8 @@ export class Ui {
           `<button class="btn switch" data-act="sfx" role="switch" aria-checked="${m.sfxOn}"><span>Sound effects</span><b>${m.sfxOn ? 'On' : 'Off'}</b></button>` +
           (m.watch
             ? `<button class="btn" data-act="unwatch">Back to my tower</button>`
-            : `<button class="btn" data-act="watch">Watch a bot play</button>` +
+            : (m.hasWall ? '<button class="btn" data-act="wall">Lobby photos</button>' : '') +
+              `<button class="btn" data-act="watch">Watch a bot play</button>` +
               `<button class="btn" data-act="reset">${m.confirmReset ? 'Tap again to start over' : 'Start over'}</button>`) +
           `</div>`,
       );
@@ -403,8 +413,9 @@ export class Ui {
     if (!this.sheet.hidden) {
       const r = this.sheet.getBoundingClientRect();
       if (wide) right = window.innerWidth - r.left + 8;
-      else bottom = H - r.top + 10;
-    }
+      // The photo wall lies over the tower instead of squeezing it: nothing there needs building.
+      else bottom = this.model?.wall ? this.lastBottom : H - r.top + 10;
+    } else this.lastBottom = bottom;
     if (this.model === null) bottom = 110;
     return { top, right, bottom: Math.max(20, bottom), left: 0 };
   }

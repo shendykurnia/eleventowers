@@ -157,6 +157,16 @@ export const STEPS: Step[] = [
     features: ['express'],
   },
   { id: 'toppedOut', trigger: (s) => towerOf(s).toppedOut, features: ['counter'] },
+  {
+    // Last of all: a photo goes up in the lobby. Two quiet days after topping out, and never
+    // on the heels of the Express elevator.
+    id: 'album',
+    after: 'toppedOut',
+    trigger: (s) => {
+      const since = (step: string) => (s.unlocked[step] === undefined ? -1 : s.minute - s.unlocked[step]);
+      return since('toppedOut') >= 4 * MIN_PER_DAY || (since('toppedOut') >= 2 * MIN_PER_DAY && since('express') >= MIN_PER_DAY / 2);
+    },
+  },
 ];
 
 export function isUnlocked(state: GameState, stepId: string): boolean {

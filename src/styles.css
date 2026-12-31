@@ -493,6 +493,64 @@ button:focus-visible {
   flex: 1;
 }
 
+/* ---------- the photo wall ---------- */
+
+.sheet.photos {
+  max-height: min(60vh, 520px);
+}
+
+.wall {
+  list-style: none;
+  margin: 0;
+  padding: 4px;
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 12px 10px;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+}
+
+.frame {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  font-size: 12px;
+  line-height: 1.3;
+}
+
+.frame svg,
+.frame i {
+  display: block;
+  width: 100%;
+  aspect-ratio: 3 / 2;
+  margin-bottom: 5px;
+  border: 4px solid #4a3626;
+  border-radius: 3px;
+}
+
+.frame i {
+  border-color: var(--line);
+  background: var(--panel-2);
+}
+
+.frame b {
+  font-size: 13px;
+  line-height: 1.2;
+}
+
+.frame span {
+  color: var(--muted);
+}
+
+.frame .when {
+  color: var(--amber);
+}
+
+.frame.new svg {
+  outline: 2px solid var(--amber);
+  outline-offset: 1px;
+}
+
 /* ---------- hints, ribbons, notes: they never take a tap ---------- */
 
 .hint {
@@ -570,6 +628,9 @@ button:focus-visible {
 }
 
 .ribbon {
+  max-width: calc(100% - 24px);
+  text-align: center;
+  text-wrap: balance;
   padding: 6px 14px;
   border-radius: 14px;
   background: rgba(15, 23, 48, 0.92);

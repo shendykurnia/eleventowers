@@ -61,6 +61,9 @@ export interface Scene {
   /** Which kind of elevator: 0 standard, 1 express, 2 sky. */
   lift: number;
   flag: boolean;
+  /** Photos hanging in the lobby, and whether one of them is new. */
+  photos: number;
+  photoNew: boolean;
 }
 
 export interface Insets {
@@ -543,6 +546,8 @@ export class TowerView {
       this.drawUnit(g, u.kind, unitX(u.col), floorY(u.floor), this.windowColor(u, hourInt, day), alpha);
     }
 
+    if (scene.photos > 0) this.drawPhotos(g, scene);
+
     if (scene.flag) {
       const fx = unitX(SHAFT_COL) + CELL_W / 2;
       const fy = floorY(top);
@@ -588,6 +593,25 @@ export class TowerView {
 
     for (let i = this.textUsed; i < this.textPool.length; i++) this.textPool[i].visible = false;
     this.drawTags(scene.tags);
+  }
+
+  /** Little frames on the lobby wall, one to a cell, from the left. */
+  private drawPhotos(g: Graphics, scene: Scene): void {
+    const cells: number[] = [];
+    for (let c = 0; c < COLS; c++) if (c !== SHAFT_COL) cells.push(c);
+    const tints = [COLOR.amber, 0x4fd1b5, 0xff7a6b, 0x8fc7ee];
+    const y = floorY(1) + 10;
+    const n = Math.min(cells.length, scene.photos);
+    for (let i = 0; i < n; i++) {
+      const x = unitX(cells[i]) + 8;
+      g.rect(x, y, 13, 10).fill(0x4a3626);
+      g.rect(x + 1.5, y + 1.5, 10, 7).fill(tints[i % tints.length]);
+    }
+    if (scene.photoNew) {
+      const x = unitX(cells[n - 1]) + 21.5;
+      g.circle(x, y, 4).fill(COLOR.ink);
+      g.circle(x, y, 2.8).fill(COLOR.coral);
+    }
   }
 
   private windowColor(u: Unit, hour: number, day: number): number {

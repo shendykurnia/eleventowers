@@ -5,7 +5,7 @@ import type { KeyValueStore } from '../sim/save';
 
 const KEY = 'eleventowers.sound.v1';
 
-export type Sfx = 'tap' | 'place' | 'deny' | 'undo' | 'demolish' | 'movein' | 'moveout' | 'notice' | 'unlock' | 'grant' | 'day' | 'topped';
+export type Sfx = 'tap' | 'place' | 'deny' | 'undo' | 'demolish' | 'movein' | 'moveout' | 'notice' | 'unlock' | 'grant' | 'day' | 'topped' | 'photo';
 
 const hz = (midi: number) => 440 * 2 ** ((midi - 69) / 12);
 
@@ -130,6 +130,12 @@ export class Sound {
       case 'day':
         this.blip(hz(79), at, 1.6, 0.07);
         this.blip(hz(91), at, 1.0, 0.025);
+        break;
+      case 'photo':
+        // A camera shutter, then a small chime.
+        this.thud(at, 0.04, 0.12, 2600);
+        this.thud(at + 0.09, 0.05, 0.1, 1800);
+        [79, 86, 91].forEach((n, i) => this.blip(hz(n), at + 0.24 + i * 0.1, 0.5, 0.06));
         break;
       case 'topped':
         [72, 76, 79, 84, 88].forEach((n, i) => this.blip(hz(n), at + i * 0.12, i === 4 ? 1.4 : 0.3, 0.1, 'triangle'));

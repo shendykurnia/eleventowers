@@ -103,10 +103,28 @@ export interface Tower {
   lift: number;
 }
 
+/** Photos the lobby wall can hold. See album.ts. */
+export type PhotoId =
+  | 'toppingOut'
+  | 'oldFriends'
+  | 'changedMind'
+  | 'cousins'
+  | 'reunion'
+  | 'nightOwls'
+  | 'bestTable'
+  | 'elevenEleven'
+  | 'bigDay'
+  | 'busyHour'
+  | 'goldenWeek';
+
 export type GameEvent =
   | { type: 'movein'; unitId: number; name: string; deposit: number }
   | { type: 'moveout'; unitId: number; name: string }
   | { type: 'notice'; unitId: number; name: string }
+  /** A tenant who had given notice is happy again. */
+  | { type: 'stayed'; unitId: number; name: string }
+  /** Something worth a photo. `lasting` things are still true tomorrow; the rest just happened. */
+  | { type: 'moment'; photo: PhotoId; who: string; unitId: number | null; day: number; lasting: boolean }
   | { type: 'unlock'; step: string; grant: number; byTrigger: boolean }
   | { type: 'dayEnd'; day: number; income: number; upkeep: number }
   /** The first day that cost more than it earned. */
@@ -137,6 +155,8 @@ export interface GameState {
   moveIns: number;
   today: { income: number; upkeep: number };
   lastDay: DaySummary | null;
+  /** What each of the last seven days earned, oldest first. */
+  week?: number[];
   /** The player has been told once what a losing day means. */
   lossWarned?: boolean;
   /** Things that just happened, for the UI to show once. Not saved. */

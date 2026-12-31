@@ -1,5 +1,6 @@
 // The game loop and the player's actions. Pure state changes: no drawing, no timers.
 
+import { moments } from './album';
 import { dayOf, hourOf, MIN_PER_HOUR } from './clock';
 import { DEFS, ELEVATORS, TUNING as T } from './defs';
 import { canPlace, canRemove, leftHanging, LOBBY_FLOOR, SHAFT_COL } from './grid';
@@ -217,6 +218,7 @@ function midnight(state: GameState): void {
   for (const u of towerOf(state).units) {
     if (!u.tenant) continue;
     if (u.mood >= T.noticeBelow) {
+      if (u.noticeDays > 0) state.events.push({ type: 'stayed', unitId: u.id, name: u.tenant.name });
       u.noticeDays = 0;
     } else if (u.noticeDays === 0) {
       u.noticeDays = T.noticeDays;
@@ -236,6 +238,7 @@ function midnight(state: GameState): void {
     state.lossWarned = true;
     state.events.push({ type: 'loss' });
   }
+  state.week = [...(state.week ?? []), state.lastDay.income].slice(-7);
   state.today = { income: 0, upkeep: 0 };
 }
 
@@ -243,6 +246,7 @@ function midnight(state: GameState): void {
 function onHour(state: GameState): void {
   const units = towerOf(state).units;
   const hour = hourOf(state.minute);
+  const before = state.events.length;
   const ended = (hour + 23) % 24;
 
   // Money for the hour that just ended.
@@ -274,6 +278,7 @@ function onHour(state: GameState): void {
   }
 
   if (hour === 0) midnight(state);
+  state.events.push(...moments(state, state.events.slice(before), income));
 
   if (state.cash < cheapestCost(state)) state.lowCashSince ??= state.minute;
   else state.lowCashSince = null;
