@@ -4,16 +4,28 @@
 import { Application, Container, Graphics, Text } from 'pixi.js';
 import { hourFloat, inWindow } from '../sim/clock';
 import { DEFS, TUNING } from '../sim/defs';
-import { COLS, floorSpan, hasElevator, MAX_FLOORS, SHAFT_COL, topFloor, unitAt } from '../sim/grid';
+import { KEEPSAKES, PER_CARD } from '../sim/weekly';
+import { COLS, hasElevator, hasRooms, MAX_FLOORS, SHAFT_COL, topFloor, unitAt } from '../sim/grid';
 import { loudestAt } from '../sim/mood';
 import { needsTenant } from '../sim/queries';
 import type { HourWindow, MoodReport, Unit, UnitKind } from '../sim/types';
 
-import { CELL_W, FLOOR_H, floorY, TOWER_W, unitX } from './metrics';
+import { CELL_W, feetY, floorAt, floorH, FLOOR_H, floorY, getLobbyRise, setLobbyRise, TOWER_W, unitX } from './metrics';
+import { drawKeepsake } from './keepsakes';
 import { Crowd } from './people';
 
 export { CELL_W, FLOOR_H };
 const FONT = 'system-ui, -apple-system, "Segoe UI", Roboto, sans-serif';
+
+/** The noticeboard hangs by the elevator, on the left. Photos leave that cell to it. */
+const BOARD_COL = SHAFT_COL - 1;
+/** Things on the lobby wall hang just above head height, however high the ceiling is. */
+const HANG_Y = -FLOOR_H + 5;
+
+/** Where the nth keepsake stands: out from the elevator, one side and then the other. */
+export function keepsakeCol(n: number): number {
+  return [6, 3, 7, 2, 8, 1, 9, 0][n % 8];
+}
 
 export type Overlay = 'none' | 'noise' | 'mood';
 
@@ -60,10 +72,16 @@ export interface Scene {
   cars: number;
   /** Which kind of elevator: 0 standard, 1 express, 2 sky. */
   lift: number;
+  /** The lobby has a high ceiling. */
+  grand: boolean;
   flag: boolean;
   /** Photos hanging in the lobby, and whether one of them is new. */
   photos: number;
   photoNew: boolean;
+  /** The noticeboard with this week's check-offs, and whether today's mission is still open. */
+  board: { stamps: number; waiting: boolean } | null;
+  /** Things from filled weekly cards, standing in the lobby. */
+  keepsakes: number;
 }
 
 export interface Insets {
@@ -94,6 +112,7 @@ const COLOR = {
 };
 
 const BODY: Record<UnitKind, number> = {
+  floor: 0x4a5782,
   lobby: 0x55638f,
   elevator: COLOR.shaft,
   apartment: 0x35548a,
@@ -113,6 +132,7 @@ const CAR_COLOR = [COLOR.amber, COLOR.teal, 0xf2f5ff];
 export const UNIT_COLOR: Readonly<Record<UnitKind, number>> = BODY;
 
 const LIT: Record<UnitKind, number> = {
+  floor: 0x6a78a6,
   lobby: 0xffe3a6,
   elevator: COLOR.shaft,
   apartment: 0xf7c873,
@@ -229,6 +249,8 @@ export class TowerView {
   private pinch: { dist: number; zoom: number; mx: number; my: number } | null = null;
   /** True while the camera is gliding back to the whole-tower view. */
   private homing = false;
+  /** How far the lobby's ceiling has been raised, 0 to 1. Below 0: take whatever the scene says, without the show. */
+  private raised = -1;
 
   async init(parent: HTMLElement): Promise<void> {
     await this.app.init({
@@ -285,6 +307,7 @@ export class TowerView {
   /** Empties the tower of people, for when a different game takes the stage. */
   clearPeople(): void {
     this.crowd = new Crowd();
+    this.raised = -1;
   }
 
   /** For checks while developing: how many people are doing what. */
@@ -321,7 +344,7 @@ export class TowerView {
     text.resolution = 3;
     text.anchor.set(0.5, 1);
     const x = unitX(slot.col) + (slot.width * CELL_W) / 2;
-    const y = floorY(slot.floor) + FLOOR_H / 2 + 6;
+    const y = floorY(slot.floor) + floorH(slot.floor) / 2 + 6;
     text.position.set(x, y);
     this.floatLayer.addChild(text);
     this.floaters.push({ text, age: 0, x, y });
@@ -337,7 +360,7 @@ export class TowerView {
     const top = this.scene ? topFloor(this.scene.units) : 1;
     const floors = Math.min(MAX_FLOORS + 1, Math.max(6, top + 3));
     const worldW = TOWER_W + 84;
-    const worldH = floors * FLOOR_H + 30;
+    const worldH = floors * FLOOR_H + getLobbyRise() + 30;
     const fit = Math.min(availW / worldW, availH / worldH, 2.2);
     const s = fit * this.zoom;
 
@@ -347,7 +370,7 @@ export class TowerView {
       this.panY = 0;
     } else {
       const maxPanX = Math.max(0, (worldW * s - availW) / 2);
-      const maxPanY = Math.max(0, ((MAX_FLOORS + 1) * FLOOR_H + 30) * s - availH);
+      const maxPanY = Math.max(0, ((MAX_FLOORS + 1) * FLOOR_H + getLobbyRise() + 30) * s - availH);
       this.panX = Math.max(-maxPanX, Math.min(maxPanX, this.panX));
       this.panY = Math.max(0, Math.min(maxPanY, this.panY));
     }
@@ -359,7 +382,7 @@ export class TowerView {
   private toCell(sx: number, sy: number): Cell {
     const wx = (sx - this.world.x) / this.world.scale.x;
     const wy = (sy - this.world.y) / this.world.scale.y;
-    return { col: Math.floor(wx / CELL_W), floor: Math.floor(-wy / FLOOR_H) + 1 };
+    return { col: Math.floor(wx / CELL_W), floor: floorAt(wy) };
   }
 
   private bindPointer(el: HTMLCanvasElement): void {
@@ -454,6 +477,7 @@ export class TowerView {
     if (!scene) return;
     this.time += dt;
 
+    this.stepLobby(scene.grand ? 1 : 0, dt);
     const target = this.layout();
     if (!this.cam.ready || this.reducedMotion) {
       this.cam = { ...target, ready: true };
@@ -484,6 +508,17 @@ export class TowerView {
     this.drawCar();
     this.drawPulse(scene);
     this.stepFloaters(dt);
+  }
+
+  /** Glides the tower up (or back down) over about two seconds when the lobby changes height. */
+  private stepLobby(want: number, dt: number): void {
+    if (this.raised === want) return;
+    const step = dt / 2;
+    const from = this.raised;
+    this.raised = from < 0 || this.reducedMotion || Math.abs(want - from) <= step ? want : from + Math.sign(want - from) * step;
+    const t = this.raised;
+    setLobbyRise(FLOOR_H * t * t * (3 - 2 * t));
+    this.dirty = true;
   }
 
   // ---------- drawing ----------
@@ -531,21 +566,24 @@ export class TowerView {
     b.rect(-3000, 0, 6000 + TOWER_W, 800).fill(mix(0x111830, 0x39445f, day));
 
     const g = this.tower.clear();
-    // Every storey is solid from its outermost room in to the core: empty cells are hallway.
+    // Every storey is as wide as the tower: empty cells are hallway, and a floor with nothing on it yet is bare.
     const top = topFloor(units);
     for (let f = 1; f <= top; f++) {
-      const span = floorSpan(units, f);
-      if (!span) continue;
-      g.rect(unitX(span.left) - 3, floorY(f) - 1, (span.right - span.left) * CELL_W + 4, FLOOR_H + 1).fill(COLOR.ink);
-      for (let c = span.left; c < span.right; c++) {
-        if (!unitAt(units, f, c)) this.drawHall(g, c, f, day, c === SHAFT_COL && !hasElevator(units, f));
+      const bare = f > 1 && !hasRooms(units, f);
+      g.rect(-3, floorY(f) - 1, TOWER_W + 4, floorH(f) + 1).fill(COLOR.ink);
+      for (let c = 0; c < COLS; c++) {
+        if (!unitAt(units, f, c)) this.drawHall(g, c, f, day, c === SHAFT_COL && !hasElevator(units, f), bare);
       }
     }
     for (const u of units) {
+      if (u.kind === 'floor') continue;
       const alpha = u.id === scene.liftedId ? 0.3 : 1;
-      this.drawUnit(g, u.kind, unitX(u.col), floorY(u.floor), this.windowColor(u, hourInt, day), alpha);
+      this.drawUnit(g, u.kind, unitX(u.col), floorY(u.floor), this.windowColor(u, hourInt, day), alpha, floorH(u.floor));
     }
 
+    if (getLobbyRise() > 0) this.drawGrandLobby(g, units);
+    this.drawKeepsakes(g, scene);
+    if (scene.board) this.drawBoard(g, scene.board);
     if (scene.photos > 0) this.drawPhotos(g, scene);
 
     if (scene.flag) {
@@ -560,14 +598,15 @@ export class TowerView {
       const t = this.text(String(f), 11, brightSky ? 0x24345f : COLOR.label, true);
       t.alpha = f > top ? 0.55 : 1;
       t.anchor.set(1, 0.5);
-      t.position.set(-8, floorY(f) + FLOOR_H / 2);
+      t.position.set(-8, floorY(f) + floorH(f) / 2);
     }
 
     // Map views.
     const s = this.shade.clear();
     if (scene.overlay !== 'none') {
       for (const u of units) {
-        s.rect(unitX(u.col) - 3, floorY(u.floor) - 1, DEFS[u.kind].width * CELL_W + 4, FLOOR_H + 1).fill({ color: COLOR.ink, alpha: 0.5 });
+        if (u.kind === 'floor') continue;
+        s.rect(unitX(u.col) - 3, floorY(u.floor) - 1, DEFS[u.kind].width * CELL_W + 4, floorH(u.floor) + 1).fill({ color: COLOR.ink, alpha: 0.5 });
       }
     }
     if (scene.overlay === 'noise') this.drawNoise(s, units, top);
@@ -577,7 +616,7 @@ export class TowerView {
     const m = this.marks.clear();
     const sel = units.find((u) => u.id === scene.selectedId);
     if (sel) {
-      m.roundRect(unitX(sel.col) - 2, floorY(sel.floor) - 1, DEFS[sel.kind].width * CELL_W + 2, FLOOR_H, 4).stroke({
+      m.roundRect(unitX(sel.col) - 2, floorY(sel.floor) - 1, DEFS[sel.kind].width * CELL_W + 2, floorH(sel.floor), 4).stroke({
         width: 2.5,
         color: COLOR.white,
       });
@@ -595,12 +634,61 @@ export class TowerView {
     this.drawTags(scene.tags);
   }
 
+  /** What the high ceiling makes room for: a carpet, pillars, and a chandelier in each wing. */
+  private drawGrandLobby(g: Graphics, units: readonly Unit[]): void {
+    const show = Math.max(0, this.raised * 4 - 3);
+    const top = floorY(1) + 1;
+    for (const u of units) {
+      if (u.kind !== 'lobby') continue;
+      const x = unitX(u.col);
+      const w = DEFS.lobby.width * CELL_W - 2;
+      g.rect(x + 2, -4, w - 4, 2.5).fill({ color: 0xa2414f, alpha: show });
+      for (let c = 1; c < DEFS.lobby.width; c++) g.rect(x + c * CELL_W - 2.5, top + 3, 3, floorH(1) - 6).fill({ color: 0xcfd8f0, alpha: 0.75 * this.raised });
+      if (show <= 0) continue;
+      const cx = x + w / 2;
+      g.circle(cx, top + 17, 26).fill({ color: 0xffe3a6, alpha: 0.22 * show });
+      g.rect(cx - 0.8, top, 1.6, 12).fill({ color: 0x8a5a1a, alpha: show });
+      g.poly([cx - 14, top + 13, cx + 14, top + 13, cx + 7, top + 21, cx - 7, top + 21]).fill({ color: 0xd08a2a, alpha: show });
+      for (let i = -2; i <= 2; i++) g.circle(cx + i * 6, top + 11.5, 2.4).fill({ color: 0xfffbe8, alpha: show });
+    }
+  }
+
+  /** A corkboard by the elevator with five pips, one for each day checked off this week. */
+  private drawBoard(g: Graphics, board: NonNullable<Scene['board']>): void {
+    const x = unitX(BOARD_COL) + 5;
+    const y = HANG_Y - 1;
+    g.rect(x, y, 19, 13).fill(0x4a3626);
+    g.rect(x + 1.2, y + 1.2, 16.6, 10.6).fill(0xc9935a);
+    if (board.waiting) {
+      g.rect(x + 6, y + 2.2, 7, 5).fill(0xf6efe0);
+      g.circle(x + 9.5, y + 2.6, 0.9).fill(COLOR.coral);
+    }
+    for (let i = 0; i < PER_CARD; i++) g.circle(x + 3.4 + i * 3.05, y + 9.4, 1.15).fill(i < board.stamps ? 0xffe98a : 0x7a5230);
+  }
+
+  /** What filled cards have brought, along the lobby floor, and the crate the next one is in. */
+  private drawKeepsakes(g: Graphics, scene: Scene): void {
+    const kinds = KEEPSAKES.length;
+    for (let i = 0; i < Math.min(kinds, scene.keepsakes); i++) {
+      drawKeepsake(g, KEEPSAKES[i].id, unitX(keepsakeCol(i)) + CELL_W / 2 - 1, scene.keepsakes >= kinds + i + 1);
+    }
+    const stamps = scene.board?.stamps ?? 0;
+    if (stamps < 1 || stamps >= PER_CARD || scene.keepsakes >= kinds * 2) return;
+    // The lid lifts a little with every check-off.
+    const x = unitX(keepsakeCol(scene.keepsakes % kinds)) + CELL_W / 2 - 1;
+    const lift = (stamps - 1) * 1.6;
+    if (stamps > 1) g.rect(x - 6, -12 - lift, 12, lift + 1).fill(0xfff2b8);
+    g.rect(x - 8, -12, 16, 9.5).fill(0x9a6a3a);
+    g.rect(x - 8, -8.4, 16, 1.2).fill(0x6f4a26);
+    g.rect(x - 9, -14 - lift, 18, 2.6).fill(0xb98248);
+  }
+
   /** Little frames on the lobby wall, one to a cell, from the left. */
   private drawPhotos(g: Graphics, scene: Scene): void {
     const cells: number[] = [];
-    for (let c = 0; c < COLS; c++) if (c !== SHAFT_COL) cells.push(c);
+    for (let c = 0; c < COLS; c++) if (c !== SHAFT_COL && c !== BOARD_COL) cells.push(c);
     const tints = [COLOR.amber, 0x4fd1b5, 0xff7a6b, 0x8fc7ee];
-    const y = floorY(1) + 10;
+    const y = HANG_Y;
     const n = Math.min(cells.length, scene.photos);
     for (let i = 0; i < n; i++) {
       const x = unitX(cells[i]) + 8;
@@ -625,7 +713,7 @@ export class TowerView {
   }
 
   /** An empty stretch of a storey: plain wall, a floor to walk on, a ceiling lamp. */
-  private drawHall(g: Graphics, col: number, floor: number, day: number, stairs: boolean): void {
+  private drawHall(g: Graphics, col: number, floor: number, day: number, stairs: boolean, bare: boolean): void {
     const x = unitX(col);
     const y = floorY(floor);
     g.rect(x - 1, y + 1, CELL_W + 1, FLOOR_H - 2).fill(mix(0x27315a, 0x4a5782, day));
@@ -634,15 +722,18 @@ export class TowerView {
       // Where the elevator does not reach yet, the core is a stairwell.
       const step = mix(0x56638f, 0x8e9bc4, day);
       for (let i = 0; i < 5; i++) g.rect(x + 3 + i * 4.6, y + FLOOR_H - 9 - i * 5.6, 6.4, 1.8).fill(step);
+    } else if (bare) {
+      // Nobody has moved anything in: an open window frame and no lamp.
+      g.rect(x + 8, y + 9, 12, 13).fill({ color: COLOR.ink, alpha: 0.22 }).stroke({ width: 1.4, color: mix(0x56638f, 0x8e9bc4, day), alignment: 1 });
     } else {
       g.circle(x + CELL_W / 2 - 1, y + 5, 1.7).fill({ color: 0xffe3a6, alpha: 0.95 - day * 0.6 });
     }
   }
 
-  private drawUnit(g: Graphics, kind: UnitKind, x: number, y: number, glass: number, alpha: number): void {
+  private drawUnit(g: Graphics, kind: UnitKind, x: number, y: number, glass: number, alpha: number, h = FLOOR_H): void {
     const cells = DEFS[kind].width;
     const w = cells * CELL_W - 2;
-    g.roundRect(x, y + 1, w, FLOOR_H - 2, 2).fill({ color: BODY[kind], alpha });
+    g.roundRect(x, y + 1, w, h - 2, 2).fill({ color: BODY[kind], alpha });
     for (let c = 0; c < cells; c++) {
       const cx = x + c * CELL_W;
       const top = y + 1;
@@ -660,7 +751,7 @@ export class TowerView {
           g.rect(cx + 4, top + 6, 21, 22).fill({ color: glass, alpha });
           break;
         case 'lobby':
-          g.rect(cx + 3, top + 6, 23, 26).fill({ color: glass, alpha });
+          g.rect(cx + 3, top + 6, 23, h - 10).fill({ color: glass, alpha });
           break;
         case 'gym':
           g.rect(cx + 5, top + 13, 6, 7).fill({ color: glass, alpha });
@@ -683,8 +774,8 @@ export class TowerView {
           g.moveTo(cx + 4, top + FLOOR_H - 17).lineTo(cx + 25, top + 6).stroke({ width: 1.2, color: glass, alpha: alpha * 0.7 });
           break;
         case 'elevator':
-          g.rect(cx + 2, top, 1.5, FLOOR_H - 2).fill({ color: 0x2a3866, alpha });
-          g.rect(cx + CELL_W - 5.5, top, 1.5, FLOOR_H - 2).fill({ color: 0x2a3866, alpha });
+          g.rect(cx + 2, top, 1.5, h - 2).fill({ color: 0x2a3866, alpha });
+          g.rect(cx + CELL_W - 5.5, top, 1.5, h - 2).fill({ color: 0x2a3866, alpha });
           break;
       }
     }
@@ -768,7 +859,7 @@ export class TowerView {
     const left = unitX(SHAFT_COL) + (CELL_W - 2 - room) / 2;
     this.cars.clear();
     floors.forEach((y, i) => {
-      this.cars.roundRect(left + i * (w + gapX), -y * FLOOR_H + 5, w, FLOOR_H - 8, Math.min(3, w / 3)).fill(CAR_COLOR[this.liftTier] ?? COLOR.amber);
+      this.cars.roundRect(left + i * (w + gapX), feetY(y) - FLOOR_H + 5, w, FLOOR_H - 8, Math.min(3, w / 3)).fill(CAR_COLOR[this.liftTier] ?? COLOR.amber);
     });
   }
 
@@ -778,7 +869,7 @@ export class TowerView {
     const wave = this.reducedMotion ? 0.5 : (Math.sin(this.time * 3.2) + 1) / 2;
     for (const p of scene.pulses) {
       const w = p.width * CELL_W;
-      g.roundRect(unitX(p.col) - 2 - wave * 2, floorY(p.floor) - 1 - wave * 2, w + 2 + wave * 4, FLOOR_H + wave * 4, 6).stroke({
+      g.roundRect(unitX(p.col) - 2 - wave * 2, floorY(p.floor) - 1 - wave * 2, w + 2 + wave * 4, floorH(p.floor) + wave * 4, 6).stroke({
         width: 2,
         color: COLOR.amber,
         alpha: 0.4 + wave * 0.6,

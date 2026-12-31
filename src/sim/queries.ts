@@ -2,6 +2,7 @@
 
 import { inWindow } from './clock';
 import { DEFS, ELEVATORS, RENT, TUNING as T, type LiftDef } from './defs';
+import { isRoom } from './grid';
 import { longWaits, type Ride } from './mood';
 import type { GameState, Tower, Unit, UnitDef, UnitKind } from './types';
 
@@ -70,14 +71,19 @@ export function occupiedCount(state: GameState, kind: UnitKind): number {
   return unitsOf(state).filter((u) => u.kind === kind && u.tenant).length;
 }
 
+/** Has the lobby been given its high ceiling? */
+export function isGrand(units: readonly Unit[]): boolean {
+  return units.some((u) => u.kind === 'lobby' && u.grand);
+}
+
 /** Homes and offices with someone in them. */
 export function tenantCount(state: GameState): number {
   return unitsOf(state).filter((u) => u.tenant).length;
 }
 
-/** Everything the player has built, not counting the lobby or elevator. */
+/** Everything the player has built, not counting floors, the lobby or the elevator. */
 export function roomCount(state: GameState): number {
-  return unitsOf(state).filter((u) => u.kind !== 'lobby' && u.kind !== 'elevator').length;
+  return unitsOf(state).filter((u) => isRoom(u)).length;
 }
 
 export function incomeMultiplier(mood: number): number {

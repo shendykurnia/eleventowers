@@ -5,14 +5,17 @@ import { applyAction, chooseAction, type BotAction } from './sim/bot';
 import { award, loadAlbum, openWall, photoDef, saveAlbum, type Moment } from './sim/album';
 import { hourOf } from './sim/clock';
 import { DEFS, TUNING } from './sim/defs';
-import { addCar, advance, canMove, createGame, demolish, move, moveCost, place, removeCar, setRent, undoLift, upgradeLift } from './sim/game';
-import { canPlace, COLS, elevatorTop, MAX_FLOORS, SHAFT_COL, suggestSpot, unitAt } from './sim/grid';
+import {
+  boardDue, dayKey, keepsakeLine, loadCard, newTower, note, openBoard, saveCard, stamps, swap, turnPage, type Signal,
+} from './sim/weekly';
+import { addCar, addFloor, advance, canAddFloor, canMove, createGame, demolish, move, moveCost, place, raiseLobby, removeCar, setRent, undoLift, undoLobby, upgradeLift, weeklyGift } from './sim/game';
+import { builtFloors, canPlace, COLS, elevatorTop, emptyBelowTop, hasRooms, SHAFT_COL, slabAt, suggestSpot, topRoom, unitAt } from './sim/grid';
 import { allReports, factorValue, moodReport } from './sim/mood';
 import { hasFeature, isUnlocked } from './sim/onboarding';
-import { builtCount, findUnit, rideFor, unitsOf, upkeepOn } from './sim/queries';
+import { builtCount, findUnit, isGrand, rideFor, unitsOf, upkeepOn } from './sim/queries';
 import { clearSave, loadGame, saveGame, type KeyValueStore } from './sim/save';
 import type { GameState, MoodReport, PlaceCheck, RentLevel, Unit, UnitKind } from './sim/types';
-import { TowerView, type Cell, type Overlay, type PointPhase, type Slot, type TagView } from './render/towerView';
+import { keepsakeCol, TowerView, type Cell, type Overlay, type PointPhase, type Slot, type TagView } from './render/towerView';
 import { Sound } from './ui/audio';
 import { short, signed } from './ui/format';
 import { HintQueue, STEP_HINTS, type HintContext, type HintDef } from './ui/hints';
@@ -47,6 +50,7 @@ const NEW_IN_DEMO: Record<string, string> = {
   gym: 'New: Gym',
   moodView: 'New: Mood view',
   rentDial: 'New: Rent dial',
+  grandLobby: 'New: Grand lobby',
 };
 
 /** Watch-mode pacing, in real seconds. The bot plays like someone thinking, not like a script. */
@@ -74,6 +78,13 @@ async function start(): Promise<void> {
   let state: GameState = loadGame(store) ?? createGame(newSeed());
   /** Photos on the lobby wall. They belong to the player, not to one tower. */
   const album = loadAlbum(store);
+  /** The weekly card, which is the player's too. */
+  const card = loadCard(store);
+  /** Days added to the real date, for trying things out while developing. */
+  let dayShift = 0;
+  const today = () => dayKey(new Date(Date.now() + dayShift * 86_400_000));
+  /** When to say what today's mission is, or 0. */
+  let tellTodayAt = 0;
 
   // What the player is doing right now. None of this is saved.
   let speed = 1;
@@ -85,6 +96,10 @@ async function start(): Promise<void> {
   let undo: { id: number; until: number } | null = null;
   /** When the chance to take back an elevator upgrade runs out. */
   let liftUndoUntil = 0;
+  /** When the chance to take back the high ceiling runs out. */
+  let lobbyUndoUntil = 0;
+  /** Words waiting to float up from rooms, one after another. */
+  let floats: { at: number; id: number; text: string }[] = [];
   let speedTouched = false;
   let confirmDemolishUntil = 0;
   let confirmResetUntil = 0;
@@ -119,7 +134,7 @@ async function start(): Promise<void> {
 
   /** The nearest spot to a tapped cell where this kind fits its wing. */
   function snap(k: UnitKind, cell: Cell, ignoreId = -1): Cell {
-    const floor = Math.max(2, Math.min(MAX_FLOORS, cell.floor));
+    const floor = Math.max(2, Math.min(builtFloors(units()), cell.floor));
     if (k === 'elevator') return { floor, col: SHAFT_COL };
     const w = DEFS[k].width;
     const rightWing = cell.col === SHAFT_COL ? (ghost?.col ?? 0) > SHAFT_COL : cell.col > SHAFT_COL;
@@ -137,7 +152,10 @@ async function start(): Promise<void> {
     if (!ghost || !kind) return null;
     if (mode === 'build') {
       const check = canPlace(units(), kind, ghost.floor, ghost.col);
-      if (!check.ok) return check;
+      if (!check.ok) {
+        // Nowhere left at all: say what would help rather than what is wrong with this one spot.
+        return suggestSpot(units(), kind) ? check : { ok: false, reason: noSpace(kind) };
+      }
       return state.cash < DEFS[kind].cost ? { ok: false, reason: POOR } : check;
     }
     const unit = selected();
@@ -146,6 +164,15 @@ async function start(): Promise<void> {
     const check = canMove(units(), unit, ghost.floor, ghost.col);
     if (!check.ok) return check;
     return state.cash < moveCost(unit) ? { ok: false, reason: POOR } : check;
+  }
+
+  /** Why there is no spot for this kind anywhere, as the thing to do about it. */
+  function noSpace(k: UnitKind): string {
+    const built = builtFloors(units());
+    if (k === 'elevator') return 'Add a floor first.';
+    const reached = Math.max(TUNING.elevatorNeededFrom - 1, elevatorTop(units()));
+    if (built > reached) return `Take the elevator to floor ${elevatorTop(units()) + 1} first.`;
+    return canAddFloor(state).ok ? 'Full up. Add a floor.' : 'Full up for now.';
   }
 
   /** The tower as it would be with the ghost in place. */
@@ -168,7 +195,24 @@ async function start(): Promise<void> {
     dirty = true;
   }
 
+  /** A floor needs no choosing: one tap puts it on top. Whatever was being placed stays in hand. */
+  function buildFloor(): void {
+    const result = addFloor(state);
+    if (!result.ok || !result.unit) {
+      ui.ribbon(result.reason ?? 'Not yet.');
+      return sound.play('deny');
+    }
+    undo = { id: result.unit.id, until: now + 5 };
+    lobbyUndoUntil = 0;
+    sound.play('place');
+    if (wallOpen) toggleWall(false);
+    if (mode === 'idle') selectedId = null;
+    if (mode === 'build' && kind && !ghostCheck()?.ok) ghost = suggestSpot(units(), kind) ?? ghost;
+    dirty = true;
+  }
+
   function pick(k: UnitKind): void {
+    if (k === 'floor') return buildFloor();
     if (mode === 'build' && kind === k) return leaveMode();
     mode = 'build';
     kind = k;
@@ -186,6 +230,9 @@ async function start(): Promise<void> {
       const result = place(state, k, ghost.floor, ghost.col);
       if (!result.ok || !result.unit) return;
       undo = { id: result.unit.id, until: now + 5 };
+      tell({ type: 'place', unit: result.unit });
+      if (topRoom(units()) >= TUNING.topOutFloor && emptyBelowTop(units()) !== null) hints.enqueue('gapBelow', state);
+      lobbyUndoUntil = 0;
       sound.play('place');
       const near = snap(k, ghost);
       const next = canPlace(units(), k, near.floor, near.col).ok ? near : suggestSpot(units(), k);
@@ -193,7 +240,9 @@ async function start(): Promise<void> {
       else leaveMode();
     } else {
       const unit = selected();
+      const before = unit ? (moodReport(units(), unit, rideFor(state))?.total ?? 0) : 0;
       if (unit && move(state, unit.id, ghost.floor, ghost.col).ok) {
+        tell({ type: 'move', gain: (moodReport(units(), unit, rideFor(state))?.total ?? 0) - before });
         sound.play('place');
         leaveMode();
       }
@@ -221,8 +270,9 @@ async function start(): Promise<void> {
       return;
     }
     if (phase !== 'tap' || !cell) return;
-    const hit = unitAt(units(), cell.floor, cell.col);
-    if (hit?.kind === 'lobby' && album.open) {
+    // An empty floor can be tapped too, to take it down again.
+    const hit = unitAt(units(), cell.floor, cell.col) ?? (cell.col >= 0 && cell.col < COLS && !hasRooms(units(), cell.floor) ? slabAt(units(), cell.floor) : undefined);
+    if (hit?.kind === 'lobby' && lobbyOpens()) {
       sound.play('tap');
       return toggleWall(!wallOpen);
     }
@@ -231,6 +281,7 @@ async function start(): Promise<void> {
     if (next !== selectedId) {
       selectedId = next;
       if (next !== null) sound.play('tap');
+      if (hit && next !== null) tell({ type: 'tap', unit: hit });
       confirmDemolishUntil = 0;
       dirty = true;
     }
@@ -251,6 +302,18 @@ async function start(): Promise<void> {
     dirty = true;
   }
 
+  /** The lobby can be tapped once photos hang there or its ceiling can be raised. */
+  const lobbyOpens = () => album.open || card.open || hasFeature(state, 'grandLobby');
+
+  /** The tower has begun to rise: when it settles, the rooms that like it say so one by one. */
+  function celebrateLobby(): void {
+    sound.play('raise');
+    floats = units()
+      .filter((u) => (u.kind === 'apartment' || u.kind === 'office') && u.floor <= 1 + TUNING.reach)
+      .sort((a, b) => a.floor - b.floor || a.col - b.col)
+      .map((u, i) => ({ at: now + 2.1 + i * 0.16, id: u.id, text: `+${TUNING.grandLobby}` }));
+  }
+
   /** Points out one new photo: its room glows, its name floats up, and a line says so. */
   function showPhoto(m: Moment): void {
     const name = photoDef(m.photo).name;
@@ -264,6 +327,42 @@ async function start(): Promise<void> {
     dirty = true;
   }
 
+  // ---------- the weekly card ----------
+
+  /** Tells the weekly card what the player just did. Only the player's own game counts. */
+  function tell(e: Signal): void {
+    if (own || !card.open || !card.mission) return;
+    const { goal } = card.mission;
+    const got = note(card, state, e, today());
+    dirty = true;
+    if (got === 'step') {
+      const unit = e.type === 'tap' || e.type === 'place' ? e.unit : e.type === 'movein' ? findUnit(state, e.id) : undefined;
+      if (unit) view.floatText(slotOf(unit), `${card.mission?.seen.length ?? goal} of ${goal}`);
+    } else if (got === 'done' || got === 'full') {
+      ui.ribbon(`Done for today: +${short(weeklyGift(state))}`);
+      sound.play('stamp', 0.15);
+      if (got === 'full') {
+        const gift = keepsakeLine(card.filled);
+        if (gift) {
+          ui.ribbon(`New in your lobby: ${gift}`);
+          view.floatText({ floor: 1, col: keepsakeCol(card.filled - 1), width: 1 }, 'New');
+          sound.play('crate', 0.7);
+        } else ui.ribbon('This card is full');
+      }
+      // The gift and the mark are saved together, so neither can be had twice.
+      save();
+    }
+    saveCard(card, store);
+  }
+
+  /** The player has just arrived, or come back to this tab. */
+  function arrive(): void {
+    if (own) return;
+    if (turnPage(card, state, today())) tellTodayAt = now + 2;
+    saveCard(card, store);
+    dirty = true;
+  }
+
   // ---------- watch mode ----------
 
   /** Clears everything that belongs to whoever was playing a moment ago. */
@@ -272,6 +371,8 @@ async function start(): Promise<void> {
     selectedId = null;
     undo = null;
     liftUndoUntil = 0;
+    lobbyUndoUntil = 0;
+    floats = [];
     menuOpen = false;
     wallOpen = false;
     toShow = [];
@@ -301,6 +402,7 @@ async function start(): Promise<void> {
     speed = own.speed;
     own = null;
     clearTable();
+    arrive();
   }
 
   /** Shows what the bot is about to do, the same way a player's choice shows. */
@@ -322,6 +424,8 @@ async function start(): Promise<void> {
       kind = action.kind;
       selectedId = action.id;
       ghost = { floor: action.floor, col: action.col };
+    } else if (action.type === 'lobby') {
+      selectedId = unitAt(units(), 1, 0)?.id ?? null;
     } else if (action.type === 'car' || action.type === 'lift') {
       selectedId = unitAt(units(), 1, SHAFT_COL)?.id ?? null;
     } else {
@@ -334,6 +438,8 @@ async function start(): Promise<void> {
     if (done && (action.type === 'car' || action.type === 'lift')) {
       view.floatText({ floor: 1, col: SHAFT_COL, width: 1 }, action.type === 'car' ? 'New car' : 'Upgraded');
       sound.play('place');
+    } else if (done && action.type === 'lobby') {
+      celebrateLobby();
     } else if (done && action.type === 'rent') {
       const unit = findUnit(state, action.id);
       if (unit) view.floatText(slotOf(unit), action.level === 'high' ? 'Rent up' : action.level === 'low' ? 'Rent down' : 'Rent normal');
@@ -383,7 +489,7 @@ async function start(): Promise<void> {
     if (own && !['menu', 'music', 'sfx', 'speed', 'view', 'fit', 'watch', 'unwatch'].includes(name)) return;
     if (!['menu', 'reset', 'music', 'sfx'].includes(name)) menuOpen = false;
     // Placing, undoing and demolishing have their own sounds; everything else gets a soft tick.
-    if (!['place', 'undo', 'demolish', 'sfx', 'addCar', 'removeCar', 'upgradeLift', 'undoLift'].includes(name)) sound.play('tap');
+    if (!['place', 'undo', 'demolish', 'sfx', ...(arg === 'floor' ? ['pick'] : []), 'addCar', 'removeCar', 'upgradeLift', 'undoLift', 'raiseLobby'].includes(name)) sound.play('tap');
     switch (name) {
       case 'pick':
         pick(arg as UnitKind);
@@ -395,8 +501,15 @@ async function start(): Promise<void> {
         leaveMode();
         break;
       case 'undo':
+        if (now < lobbyUndoUntil) {
+          if (undoLobby(state).ok) sound.play('undo');
+          lobbyUndoUntil = 0;
+          floats = [];
+          break;
+        }
         if (undo && demolish(state, undo.id, true).ok) {
           sound.play('undo');
+          tell({ type: 'undo', id: undo.id });
           if (selectedId === undo.id) selectedId = null;
           if (mode === 'build' && kind) ghost = suggestSpot(units(), kind) ?? ghost;
         }
@@ -413,6 +526,9 @@ async function start(): Promise<void> {
       case 'close':
         selectedId = null;
         if (wallOpen) toggleWall(false);
+        break;
+      case 'swapMission':
+        if (swap(card, state, today())) saveCard(card, store);
         break;
       case 'wall':
         if (mode !== 'idle') leaveMode();
@@ -453,7 +569,11 @@ async function start(): Promise<void> {
         sound.play('tap');
         break;
       case 'rent':
-        if (selectedId !== null) setRent(state, selectedId, arg as RentLevel);
+        if (selectedId !== null) {
+          const from = selected()?.rent ?? 'normal';
+          setRent(state, selectedId, arg as RentLevel);
+          tell({ type: 'rent', id: selectedId, from, to: arg as RentLevel });
+        }
         break;
       case 'addCar':
         sound.play(addCar(state).ok ? 'place' : 'deny');
@@ -462,6 +582,14 @@ async function start(): Promise<void> {
         if (upgradeLift(state).ok) {
           liftUndoUntil = now + 5;
           sound.play('place');
+        } else sound.play('deny');
+        break;
+      case 'raiseLobby':
+        if (raiseLobby(state).ok) {
+          undo = null;
+          lobbyUndoUntil = now + 5;
+          toggleWall(false);
+          celebrateLobby();
         } else sound.play('deny');
         break;
       case 'undoLift':
@@ -498,12 +626,16 @@ async function start(): Promise<void> {
           overlay = 'none';
           selectedId = null;
           undo = null;
+          lobbyUndoUntil = 0;
+          floats = [];
           speedTouched = false;
           menuOpen = false;
           wallOpen = false;
           toShow = [];
           flash = null;
           hints = new HintQueue();
+          newTower(card, state, today());
+          saveCard(card, store);
           lastHour = -1;
           leaveMode();
         } else {
@@ -541,6 +673,7 @@ async function start(): Promise<void> {
   window.addEventListener('pagehide', save);
   document.addEventListener('visibilitychange', () => {
     if (document.hidden) save();
+    else arrive();
     sound.setHidden(document.hidden);
   });
 
@@ -559,6 +692,7 @@ async function start(): Promise<void> {
           view.floatText(slotOf(unit), [words, cashPart].filter(Boolean).join(' '));
           view.tenants(unit, true);
         }
+        tell({ type: 'movein', id: e.unitId });
         sound.play('movein');
       } else if (e.type === 'moveout' || e.type === 'notice') {
         const unit = findUnit(state, e.unitId);
@@ -665,9 +799,6 @@ async function start(): Promise<void> {
           tags.push({ floor: elevatorTop(all), col: SHAFT_COL, width: 1, text: `Long waits ${signed(waits - waitsAfter)}`, tone: worse ? 'bad' : 'good' });
         }
       }
-    } else if (check?.blockers) {
-      // It cannot leave its spot: point at the rooms that would lose their floor.
-      for (const u of all) if (check.blockers.includes(u.id)) tags.push({ ...slotOf(u), text: 'Hangs', tone: 'bad' });
     } else if (sel) {
       // Point at what is helping or hurting the selected unit.
       const best = new Map<number, { value: number; label: string }>();
@@ -698,8 +829,11 @@ async function start(): Promise<void> {
       speed,
       cars: state.towers[0].cars,
       lift: state.towers[0].lift,
+      grand: isGrand(all),
       flag: state.towers[0].toppedOut,
       photos: own ? 0 : album.photos.length,
+      board: own || !card.open ? null : { stamps: stamps(card, today()), waiting: !!card.mission },
+      keepsakes: own ? 0 : card.filled,
       photoNew: !own && album.fresh > 0,
     });
     ui.render({
@@ -712,7 +846,7 @@ async function start(): Promise<void> {
       preview,
       selected: sel,
       selectedReport: sel ? (reports.get(sel.id) ?? null) : null,
-      undo: !!undo,
+      undo: !!undo || now < lobbyUndoUntil,
       confirmDemolish: now < confirmDemolishUntil,
       undoLift: now < liftUndoUntil,
       menuOpen,
@@ -720,17 +854,28 @@ async function start(): Promise<void> {
       musicOn: sound.musicOn,
       sfxOn: sound.sfxOn,
       zoomed: view.zoomed,
-      hasWall: album.open,
-      wall: wallOpen ? { album, isNew: wallNew } : null,
+      lobbyName: card.open ? (album.open ? 'This week and photos' : 'This week') : album.open ? 'Lobby photos' : '',
+      wall: wallOpen
+        ? {
+            album: album.open ? album : null,
+            isNew: wallNew,
+            week: card.open
+              ? {
+                  stamps: stamps(card, today()),
+                  mission: card.mission && { text: card.mission.text, count: card.mission.seen.length, goal: card.mission.goal, canSwap: !card.swapped },
+                }
+              : null,
+          }
+        : null,
       speedShown: speedShown(),
       watch: own ? { say: bot.say, done: bot.done } : null,
     });
-    ui.setHint(own ? null : hint);
+    ui.setHint(own ? null : hint, hint?.say?.(hintContext()));
     view.setInsets(ui.insets());
   }
 
   function hintContext(): HintContext {
-    return { state, buildKind: mode === 'build' ? kind : null, selectedId, overlay, speedTouched, wallOpen };
+    return { state, placing: mode !== 'idle', buildKind: mode === 'build' ? kind : null, selectedId, overlay, speedTouched, wallOpen };
   }
 
   /** Everything that happens in one slice of real time. */
@@ -749,6 +894,19 @@ async function start(): Promise<void> {
     if (liftUndoUntil && now >= liftUndoUntil) {
       liftUndoUntil = 0;
       dirty = true;
+    }
+    if (lobbyUndoUntil && now >= lobbyUndoUntil) {
+      lobbyUndoUntil = 0;
+      dirty = true;
+    }
+    while (floats.length && now >= floats[0].at) {
+      const f = floats.shift()!;
+      const unit = findUnit(state, f.id);
+      if (unit) view.floatText(slotOf(unit), f.text);
+    }
+    if (tellTodayAt && now >= tellTodayAt) {
+      tellTodayAt = 0;
+      if (card.mission && !own) ui.ribbon(`Today: ${card.mission.text}`);
     }
     if (toShow.length && now >= nextShowAt) {
       showPhoto(toShow.shift()!);
@@ -772,7 +930,7 @@ async function start(): Promise<void> {
     if (!own) {
       // Until the first home exists, keep one quiet pointer on screen.
       if (hints.idle && builtCount(state, 'apartment') === 0) {
-        hints.enqueue(mode === 'build' ? 'placeHere' : 'buildFirst', state, true);
+        hints.enqueue(builtFloors(units()) < 2 ? 'buildFirst' : mode === 'build' ? 'placeHere' : 'homeOnIt', state, true);
       }
       const nextHint = hints.update(now, hintContext());
       if (nextHint !== hint) {
@@ -788,7 +946,16 @@ async function start(): Promise<void> {
 
     const hour = hourOf(state.minute);
     if (hour !== lastHour) {
+      if (lastHour >= 0) tell({ type: 'hour' });
+      // The page was left open into a new day.
+      if (card.open && !card.mission && card.day !== today()) arrive();
       lastHour = hour;
+      if (!own && boardDue(card, state, today())) {
+        openBoard(card, state, today());
+        saveCard(card, store);
+        sound.play('unlock');
+        hints.enqueue('board', state);
+      }
       sound.setDaylight(hour >= 7 && hour < 18 ? 1 : hour >= 5 && hour < 21 ? 0.5 : 0);
       dirty = true;
     }
@@ -806,6 +973,8 @@ async function start(): Promise<void> {
       save();
     }
   }
+
+  arrive();
 
   let last = performance.now();
   view.app.ticker.add(() => {
@@ -827,6 +996,13 @@ async function start(): Promise<void> {
       },
       sound,
       album,
+      card,
+      /** Pretends this many days have gone by, then comes back to the tab. */
+      later(days: number) {
+        dayShift += days;
+        arrive();
+        return today();
+      },
       people: () => view.crowdSummary(),
       get watch() {
         return own ? { ...bot, own: own.state } : null;

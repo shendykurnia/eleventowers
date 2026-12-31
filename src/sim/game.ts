@@ -3,10 +3,10 @@
 import { moments } from './album';
 import { dayOf, hourOf, MIN_PER_HOUR } from './clock';
 import { DEFS, ELEVATORS, TUNING as T } from './defs';
-import { canPlace, canRemove, leftHanging, LOBBY_FLOOR, SHAFT_COL } from './grid';
+import { builtFloors, canPlace, canRemove, emptyBelowTop, LOBBY_FLOOR, MAX_FLOORS, SHAFT_COL, topRoom } from './grid';
 import { allReports, moodReport } from './mood';
 import { checkOnboarding, cheapestCost, hasFeature, kindUnlocked } from './onboarding';
-import { hourlyIncome, liftOf, needsTenant, rideFor, runningCost, towerOf, upkeepOn } from './queries';
+import { hourlyIncome, isGrand, liftOf, needsTenant, rideFor, runningCost, towerOf, upkeepOn } from './queries';
 import { pick, rand } from './rng';
 import type { GameState, PlaceCheck, RentLevel, Tower, Unit, UnitKind } from './types';
 
@@ -57,16 +57,31 @@ export interface ActionResult extends PlaceCheck {
 
 function afterLayoutChange(state: GameState): void {
   const tower = towerOf(state);
-  if (!tower.toppedOut && tower.units.some((u) => u.floor >= T.topOutFloor && u.kind !== 'elevator')) {
+  if (!tower.toppedOut && topRoom(tower.units) >= T.topOutFloor && emptyBelowTop(tower.units) === null) {
     tower.toppedOut = true;
     state.events.push({ type: 'toppedOut' });
   }
   checkOnboarding(state);
 }
 
+/** Can one more floor go on top? Floors only the stairs reach have to wait for the elevator to arrive. */
+export function canAddFloor(state: GameState): PlaceCheck {
+  const next = builtFloors(towerOf(state).units) + 1;
+  if (next > MAX_FLOORS) return { ok: false, reason: `This tower stops at floor ${MAX_FLOORS}.` };
+  if (next >= T.elevatorNeededFrom && !kindUnlocked(state, 'elevator')) return { ok: false, reason: 'Stairs only go this high for now.' };
+  return { ok: true };
+}
+
+/** Puts one more floor on top: empty, and as wide as the tower. */
+export function addFloor(state: GameState): ActionResult {
+  return place(state, 'floor', builtFloors(towerOf(state).units) + 1, 0);
+}
+
 export function place(state: GameState, kind: UnitKind, floor: number, col: number): ActionResult {
   if (!kindUnlocked(state, kind)) return { ok: false, reason: 'Not available yet.' };
   const tower = towerOf(state);
+  const early = kind === 'floor' ? canAddFloor(state) : null;
+  if (early && !early.ok) return early;
   const check = canPlace(tower.units, kind, floor, col);
   if (!check.ok) return check;
   const cost = DEFS[kind].cost;
@@ -83,9 +98,13 @@ export function depositFor(kind: UnitKind): number {
   return Math.round(DEFS[kind].cost * T.depositShare);
 }
 
-/** Cash back for removing a unit. An undo right after building returns what was spent. */
-export function refundFor(unit: Unit, undo = false): number {
+/**
+ * Cash back for removing a unit. An undo right after building returns what was spent, and so
+ * does taking down an empty floor, which also gives back half of the elevator on it.
+ */
+export function refundFor(unit: Unit, undo = false, units: readonly Unit[] = []): number {
   const cost = DEFS[unit.kind].cost;
+  if (unit.kind === 'floor') return cost + units.filter((u) => u.kind === 'elevator' && u.floor === unit.floor).reduce((sum, u) => sum + refundFor(u), 0);
   if (undo) return cost - (unit.depositPaid ? depositFor(unit.kind) : 0);
   return Math.round(cost * T.demolishRefund);
 }
@@ -94,11 +113,11 @@ export function demolish(state: GameState, id: number, undo = false): ActionResu
   const tower = towerOf(state);
   const unit = tower.units.find((u) => u.id === id);
   if (!unit) return { ok: false, reason: 'It is already gone.' };
-  const check = canRemove(tower.units, unit);
+  const check = canRemove(tower.units, unit, undo);
   if (!check.ok) return check;
-  const refund = refundFor(unit, undo);
+  const refund = refundFor(unit, undo, tower.units);
   state.cash += refund;
-  tower.units = tower.units.filter((u) => u.id !== id);
+  tower.units = tower.units.filter((u) => u.id !== id && !(unit.kind === 'floor' && u.floor === unit.floor));
   afterLayoutChange(state);
   return { ok: true, refund };
 }
@@ -108,13 +127,9 @@ export function moveCost(unit: Unit): number {
 }
 
 export function canMove(units: readonly Unit[], unit: Unit, floor: number, col: number): PlaceCheck {
-  if (unit.kind === 'elevator') return { ok: false, reason: 'Elevators stay where they are.' };
+  if (unit.kind === 'elevator' || unit.kind === 'floor') return { ok: false, reason: 'That stays where it is.' };
   if (unit.floor === floor && unit.col === col) return { ok: false, reason: 'It is already here.' };
-  const fits = canPlace(units, unit.kind, floor, col, unit.id);
-  if (!fits.ok) return fits;
-  // Nothing may be left hanging where it used to be.
-  const after = units.map((u) => (u.id === unit.id ? { ...u, floor, col } : u));
-  return leftHanging(after) ?? { ok: true };
+  return canPlace(units, unit.kind, floor, col, unit.id);
 }
 
 export function move(state: GameState, id: number, floor: number, col: number): ActionResult {
@@ -186,6 +201,32 @@ export function undoLift(state: GameState): ActionResult {
   state.cash += refund;
   afterLayoutChange(state);
   return { ok: true, refund };
+}
+
+/** Gives the lobby its high ceiling. The tower above moves up; nothing in it changes place. */
+export function raiseLobby(state: GameState): ActionResult {
+  const lobby = towerOf(state).units.filter((u) => u.kind === 'lobby');
+  if (isGrand(lobby)) return { ok: false, reason: 'The ceiling is already up.' };
+  if (!hasFeature(state, 'grandLobby')) return { ok: false, reason: 'Not available yet.' };
+  if (state.cash < T.grandLobbyCost) return { ok: false, reason: 'Not enough cash yet.' };
+  state.cash -= T.grandLobbyCost;
+  for (const u of lobby) u.grand = true;
+  return { ok: true };
+}
+
+/** Takes the high ceiling back, for the full price. Only offered for a few seconds. */
+export function undoLobby(state: GameState): ActionResult {
+  const lobby = towerOf(state).units.filter((u) => u.kind === 'lobby');
+  if (!isGrand(lobby)) return { ok: false };
+  for (const u of lobby) delete u.grand;
+  state.cash += T.grandLobbyCost;
+  return { ok: true, refund: T.grandLobbyCost };
+}
+
+/** The city's thank-you for a check-off on the weekly card. */
+export function weeklyGift(state: GameState): number {
+  state.cash += T.weeklyGift;
+  return T.weeklyGift;
 }
 
 export function setRent(state: GameState, id: number, level: RentLevel): void {

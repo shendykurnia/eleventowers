@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest';
 import { applyAction, chooseAction, type BotAction } from '../src/sim/bot';
 import { dayOf } from '../src/sim/clock';
 import { TUNING } from '../src/sim/defs';
-import { advance, createGame } from '../src/sim/game';
+import { addFloor, advance, createGame } from '../src/sim/game';
 import { factorValue, moodReport } from '../src/sim/mood';
 import { builtCount, unitsOf, waitsFor } from '../src/sim/queries';
 import type { GameState, UnitKind } from '../src/sim/types';
@@ -145,6 +145,9 @@ describe('the bot', () => {
   it('waits and says so when it cannot afford what it wants', () => {
     const state = createGame(5);
     state.cash = 1_000;
+    expect(chooseAction(state)?.why).toBe('Saving for a new floor');
+    state.cash = 10_000;
+    addFloor(state);
     const action = chooseAction(state);
     expect(action?.type).toBe('wait');
     expect(action?.why).toMatch(/Saving for an apartment/);

@@ -1,6 +1,8 @@
 // Shared types for the simulation. Nothing in src/sim may import rendering or DOM code.
 
 export type UnitKind =
+  /** A storey itself: the full-width slab that rooms are built on. */
+  | 'floor'
   | 'lobby'
   | 'elevator'
   | 'apartment'
@@ -13,7 +15,7 @@ export type UnitKind =
   | 'kiosk';
 
 /** What a unit is for. Drives which rules apply to it. */
-export type UnitRole = 'fixed' | 'service' | 'home' | 'work' | 'business' | 'amenity';
+export type UnitRole = 'structure' | 'fixed' | 'service' | 'home' | 'work' | 'business' | 'amenity';
 
 /** Hours are whole numbers 0..24. A window covers [from, to). */
 export interface HourWindow {
@@ -72,6 +74,8 @@ export interface Unit {
   noticeDays: number;
   depositPaid: boolean;
   rent: RentLevel;
+  /** Lobby only: it has been given a high ceiling. */
+  grand?: boolean;
 }
 
 export type FactorKey = 'quiet' | 'view' | 'access' | 'nearby' | 'rent' | 'spot' | 'customers' | 'terrace' | 'rivals';
@@ -106,6 +110,7 @@ export interface Tower {
 /** Photos the lobby wall can hold. See album.ts. */
 export type PhotoId =
   | 'toppingOut'
+  | 'grandOpening'
   | 'oldFriends'
   | 'changedMind'
   | 'cousins'
@@ -167,6 +172,4 @@ export interface PlaceCheck {
   ok: boolean;
   /** Player-facing reason when not ok. */
   reason?: string;
-  /** Units that stand in the way: the rooms that would be left with no floor under them. */
-  blockers?: number[];
 }

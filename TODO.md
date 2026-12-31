@@ -9,6 +9,15 @@ Things decided on but not built yet. Newest thinking at the top of each section.
   version and the screen size. On a phone it opens the share sheet. No server, no
   account. Tabled on 2026-12-29: not needed yet.
 
+## Waiting for a decision
+
+- **What is a happier resident worth?** (discussed 2026-12-31, nothing built.) Measured:
+  low rent beats normal rent only for tenants near leaving (mood 24 to 34); above that it
+  just costs $50 to $560 a day. High rent pays best above mood 50. Proposal: make happiness
+  a goal, not income. One of the three Stars becomes "Make every neighbour smile for three
+  nights", the rent buttons show the face and the daily cash of each choice, and the hint
+  says "Lower rent cheers people up".
+
 ## Next, in this order (gameplay expert's ranking, 2026-12-29)
 
 1. **Stars.** Three per tower, each a one-line goal; the third opens plot 2. Mini games
@@ -40,7 +49,7 @@ For towers of 20 to 40 floors and for several towers:
 
 ## More photos for the lobby wall
 
-The wall and its first eleven photos are built (`src/sim/album.ts`, `src/ui/photos.ts`).
+The wall and its first twelve photos (Grand Opening came with the high lobby) are built (`src/sim/album.ts`, `src/ui/photos.ts`).
 They are called **Photos** on screen, never "achievements". Next batch:
 
 - Needs small counters only: Welcome Back (a family returns to its old home, rare), Three
@@ -55,7 +64,8 @@ They are called **Photos** on screen, never "achievements". Next batch:
 
 Rules: hidden until earned; each earned once, ever; no cash; no photo may need a restart
 until plot 2 exists; no "meet every family", streaks, daily logins, counts or progress
-bars; watch mode never earns one.
+bars; watch mode never earns one. Coming back is what the weekly card is for
+(`src/sim/weekly.ts`): five check-offs a week, one a day at most, nothing lost by missing one.
 
 - A finished tower is full, so nobody new moves in and the move-in photos (Night Owls,
   Eleven Eleven) mostly come from the next tower. Plot 2 fixes that without a restart.

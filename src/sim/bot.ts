@@ -3,11 +3,11 @@
 // tests run it to check that the game can be played through.
 
 import { DEFS, BUILD_ORDER, ELEVATORS, RENT, TUNING as T } from './defs';
-import { addCar, canMove, move, moveCost, place, setRent, upgradeLift } from './game';
-import { canPlace, COLS, elevatorTop, gap, LOBBY_FLOOR, rightOf, SHAFT_COL, spareCells } from './grid';
+import { addCar, canAddFloor, canMove, move, moveCost, place, raiseLobby, setRent, upgradeLift } from './game';
+import { builtFloors, canPlace, COLS, elevatorTop, gap, LOBBY_FLOOR, rightOf, SHAFT_COL, spareCells, topRoom } from './grid';
 import { allReports, elevatorLoad, factorValue, moodReport, PLAIN_RIDE, stairsNear, type Ride } from './mood';
 import { hasFeature, isUnlocked, kindUnlocked } from './onboarding';
-import { builtCount, incomeMultiplier, liftCapacity, liftOf, needsTenant, rideFor, towerOf, unitsOf, upkeepOn } from './queries';
+import { builtCount, incomeMultiplier, isGrand, liftCapacity, liftOf, needsTenant, rideFor, towerOf, unitsOf, upkeepOn } from './queries';
 import type { GameState, MoodReport, RentLevel, Unit, UnitKind } from './types';
 
 export type BotAction =
@@ -18,6 +18,8 @@ export type BotAction =
   | { type: 'car'; why: string }
   /** The next kind of elevator up. */
   | { type: 'lift'; why: string }
+  /** A high ceiling for the lobby. */
+  | { type: 'lobby'; why: string }
   /** Nothing to do but let the money come in. */
   | { type: 'wait'; why: string };
 
@@ -141,19 +143,6 @@ function noisyHomes(units: readonly Unit[]): number {
   return noisyIds(units).size;
 }
 
-/** The outermost room on its side of a floor holds up whatever is above it, so it may never be free to move. */
-function isEdge(units: readonly Unit[], u: Unit): boolean {
-  const left = u.col < SHAFT_COL;
-  return !units.some((o) => o.id !== u.id && o.floor === u.floor && o.kind !== 'elevator' && o.kind !== 'lobby' && (left ? o.col < u.col : o.col > u.col));
-}
-
-/** The highest floor with a room on it. An elevator standing alone does not count. */
-function topRoom(units: readonly Unit[]): number {
-  let top = LOBBY_FLOOR;
-  for (const u of units) if (u.kind !== 'elevator' && u.floor > top) top = u.floor;
-  return top;
-}
-
 /** Nothing is on the right wing of this floor yet, though something could be. */
 function rightWingOpen(units: readonly Unit[], floor: number): boolean {
   if (units.some((u) => u.floor === floor && u.col > SHAFT_COL)) return false;
@@ -162,12 +151,11 @@ function rightWingOpen(units: readonly Unit[], floor: number): boolean {
 
 /** Highest floor worth building on right now. */
 function reach(units: readonly Unit[]): number {
-  return Math.min(T.topOutFloor, Math.max(3, elevatorTop(units)));
+  return Math.min(T.topOutFloor, builtFloors(units));
 }
 
 /**
- * Light nudges toward a tidy tower: rooms out at the windows, so the floors above have
- * something to stand on, and busy things on the right. These only break near-ties.
+ * Light nudges toward a tidy tower: rooms out at the windows, and busy things on the right. These only break near-ties.
  */
 function nudge(kind: UnitKind, col: number): number {
   const right = col > SHAFT_COL;
@@ -184,8 +172,6 @@ interface Scored {
   gain: number;
   /** Homes that would start hearing noise because of it. */
   louder: number;
-  /** How many of those could be stuck there, because they hold up the floor above. */
-  stuck: number;
   /** This is the bot's one deliberate slip. */
   slip?: boolean;
 }
@@ -230,7 +216,7 @@ function bestSpot(state: GameState, units: readonly Unit[], kind: UnitKind, base
       if (kind === 'apartment' && col > SHAFT_COL) continue;
       if (def.noise?.evening && kind !== 'elevator' && col < SHAFT_COL) continue;
       if (!canPlace(units, kind, floor, col).ok) continue;
-      // Each wing of a floor is built from the window inwards, so the floor above keeps its full width.
+      // Each wing of a floor is built from the window inwards, so no odd gaps are left.
       const right = col > SHAFT_COL;
       const wing = units.filter((u) => u.floor === floor && u.kind !== 'elevator' && u.col > SHAFT_COL === right);
       if (wing.length === 0 && col !== 0 && col + def.width !== COLS) continue;
@@ -249,15 +235,14 @@ function bestSpot(state: GameState, units: readonly Unit[], kind: UnitKind, base
       const gain = value(state, after) - base;
       const newlyLoud = [...noisyIds(after)].filter((id) => !loudBefore.has(id));
       const louder = newlyLoud.length;
-      const stuck = newlyLoud.filter((id) => isEdge(after, after.find((u) => u.id === id)!)).length;
       let score = ((gain / def.cost) * nudge(kind, col)) / (1 + wait * IMPATIENCE);
       if (score > 0) score *= 0.5 ** louder;
-      const scored: Scored = { action: { type: 'place', kind, floor, col, why: '' }, score, cost: def.cost, gain, louder, stuck };
+      const scored: Scored = { action: { type: 'place', kind, floor, col, why: '' }, score, cost: def.cost, gain, louder };
       // The slip has to be one it can put right later, by moving the home.
-      if (slip && louder > 0 && stuck === 0 && (!bestSlip || gain > bestSlip.gain)) bestSlip = scored;
+      if (slip && louder > 0 && (!bestSlip || gain > bestSlip.gain)) bestSlip = scored;
       // Otherwise a home never goes where it could not sleep.
       if (kind === 'apartment' && louder > 0) continue;
-      if (!best || stuck < best.stuck || (stuck === best.stuck && score > best.score)) best = scored;
+      if (!best || score > best.score) best = scored;
     }
   }
   if (bestSlip) bestSlip.slip = true;
@@ -378,6 +363,22 @@ function elevatorNext(state: GameState, units: readonly Unit[]): Extract<BotActi
  */
 export function chooseAction(state: GameState): BotAction | null {
   const units = unitsOf(state);
+  const next = builtFloors(units) + 1;
+  if (next === LOBBY_FLOOR + 1) {
+    return state.cash < DEFS.floor.cost ? { type: 'wait', why: 'Saving for a new floor' } : { type: 'place', kind: 'floor', floor: next, col: 0, why: 'First, a floor' };
+  }
+  // It plans as if the next floor were already there. If the plan uses it, the floor comes first.
+  const may = next <= T.topOutFloor && canAddFloor(state).ok && (next < T.elevatorNeededFrom || elevatorTop(units) >= next - 1);
+  if (!may) return plan(state, units);
+  const action = plan(state, [...units, ghostUnit('floor', next, 0)]);
+  if (!action || (action.type !== 'place' && action.type !== 'move') || action.floor < next) return action;
+  // Never a floor it could not go on to use.
+  const room = action.type === 'place' && DEFS[action.kind].cost <= DEFS.office.cost ? DEFS[action.kind].cost : 0;
+  if (state.cash < DEFS.floor.cost + room) return { type: 'wait', why: 'Saving for a new floor' };
+  return { type: 'place', kind: 'floor', floor: next, col: 0, why: `Adding floor ${next}` };
+}
+
+function plan(state: GameState, units: readonly Unit[]): BotAction | null {
   const reports = allReports(units, rideFor(state));
   const base = value(state, units);
   const last = state.lastDay ? state.lastDay.income - state.lastDay.upkeep : 0;
@@ -415,7 +416,7 @@ export function chooseAction(state: GameState): BotAction | null {
     if (kind === 'elevator' || !kindUnlocked(state, kind) || builtCount(state, kind) > 0) continue;
     const spot = bestSpot(state, units, kind, base, dailyNet);
     // Nowhere to put it without keeping someone awake: open a fresh floor for it instead.
-    const bothers = !!spot && (spot.stuck > 0 || (spot.louder > 0 && !maySlip(state, units, kind)));
+    const bothers = !!spot && spot.louder > 0 && !maySlip(state, units, kind);
     if (kind !== 'stairs' && (!spot || bothers) && lift && elevatorTop(units) <= topRoom(units)) {
       return spare >= DEFS.elevator.cost ? lift : orWait('the elevator');
     }
@@ -431,7 +432,7 @@ export function chooseAction(state: GameState): BotAction | null {
   for (const kind of BUILD_ORDER) {
     if (kind === 'elevator' || !kindUnlocked(state, kind)) continue;
     const spot = bestSpot(state, units, kind, base, dailyNet);
-    if (!spot || spot.stuck > 0 || spot.gain <= 0 || spot.cost / spot.gain > MAX_PAYBACK_DAYS) continue;
+    if (!spot || spot.gain <= 0 || spot.cost / spot.gain > MAX_PAYBACK_DAYS) continue;
     if (spot.louder > 0 && !spot.slip) continue;
     if (!room || (spot.slip && !room.slip) || (!!spot.slip === !!room.slip && spot.score > room.score)) room = spot;
   }
@@ -443,7 +444,12 @@ export function chooseAction(state: GameState): BotAction | null {
   // 6. A finished tower has money to spare for a better elevator.
   if (better && tower.toppedOut && state.cash >= better.price + 10_000) return { type: 'lift', why: liftWhy(tower.lift + 1) };
 
-  // 7. And rents to tune.
+  // 7. Then a lobby to be proud of.
+  if (!better && hasFeature(state, 'grandLobby') && !isGrand(units) && state.cash >= T.grandLobbyCost + 10_000) {
+    return { type: 'lobby', why: 'Grand lobby: a warmer welcome' };
+  }
+
+  // 8. And rents to tune.
   return rentChange(state, units, reports);
 }
 
@@ -457,6 +463,7 @@ export function applyAction(state: GameState, action: BotAction): boolean {
   if (action.type === 'move') return move(state, action.id, action.floor, action.col).ok;
   if (action.type === 'car') return addCar(state).ok;
   if (action.type === 'lift') return upgradeLift(state).ok;
+  if (action.type === 'lobby') return raiseLobby(state).ok;
   if (action.type === 'rent') setRent(state, action.id, action.level);
   return true;
 }

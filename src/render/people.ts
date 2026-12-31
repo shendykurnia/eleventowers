@@ -5,10 +5,10 @@
 import type { Graphics } from 'pixi.js';
 import { hourOf } from '../sim/clock';
 import { DEFS } from '../sim/defs';
-import { elevatorTop, floorSpan } from '../sim/grid';
+import { elevatorTop, topFloor } from '../sim/grid';
 import { isOpen } from '../sim/queries';
 import type { Unit } from '../sim/types';
-import { CELL_W, CORE_X, FLOOR_H, TOWER_W, unitX } from './metrics';
+import { CELL_W, CORE_X, feetY, TOWER_W, unitX } from './metrics';
 
 /** Somewhere a person is heading. */
 interface Goal {
@@ -253,8 +253,7 @@ export class Crowd {
   /** Is there floor under this spot? The street and lobby always count. */
   private standsOn(floor: number, x: number): boolean {
     if (floor <= 1) return true;
-    const span = floorSpan(this.units, floor);
-    return !!span && x >= unitX(span.left) - 2 && x <= unitX(span.right) + 2;
+    return floor <= topFloor(this.units) && x >= -2 && x <= TOWER_W + 2;
   }
 
   /** Where the nearest built staircase between two neighbouring floors is, if one is within a short walk. */
@@ -462,7 +461,7 @@ export class Crowd {
       if (p.mode === 'inside' || p.mode === 'ride') continue;
       const moving = !still && (p.mode === 'walk' || p.mode === 'stairs');
       const x = p.mode === 'wait' ? CORE_X + p.side * (DOOR + (place.get(p) ?? 0) * 5.5) : p.x;
-      const feet = -(p.y - 1) * FLOOR_H - 2;
+      const feet = feetY(p.y) - 2;
       // Fade in and out at the ends of the street.
       const alpha = Math.max(0, Math.min(1, (x - STREET_LEFT) / 40, (STREET_RIGHT - x) / 40));
       if (alpha <= 0) continue;

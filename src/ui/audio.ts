@@ -5,7 +5,7 @@ import type { KeyValueStore } from '../sim/save';
 
 const KEY = 'eleventowers.sound.v1';
 
-export type Sfx = 'tap' | 'place' | 'deny' | 'undo' | 'demolish' | 'movein' | 'moveout' | 'notice' | 'unlock' | 'grant' | 'day' | 'topped' | 'photo';
+export type Sfx = 'tap' | 'place' | 'deny' | 'undo' | 'demolish' | 'movein' | 'moveout' | 'notice' | 'unlock' | 'grant' | 'day' | 'topped' | 'photo' | 'raise' | 'stamp' | 'crate';
 
 const hz = (midi: number) => 440 * 2 ** ((midi - 69) / 12);
 
@@ -136,6 +136,24 @@ export class Sound {
         this.thud(at, 0.04, 0.12, 2600);
         this.thud(at + 0.09, 0.05, 0.1, 1800);
         [79, 86, 91].forEach((n, i) => this.blip(hz(n), at + 0.24 + i * 0.1, 0.5, 0.06));
+        break;
+      case 'stamp':
+        // A rubber stamp, then a coin.
+        this.thud(at, 0.09, 0.3, 700);
+        this.blip(150, at, 0.1, 0.22, 'sine', 80);
+        [88, 93].forEach((n, i) => this.blip(hz(n), at + 0.22 + i * 0.08, 0.28, 0.06, 'triangle'));
+        break;
+      case 'crate':
+        // A lid creaks up, then a short fanfare.
+        this.thud(at, 0.2, 0.2, 500);
+        this.blip(130, at, 0.35, 0.08, 'triangle', 240);
+        [67, 72, 76, 79, 84].forEach((n, i) => this.blip(hz(n), at + 0.4 + i * 0.11, i === 4 ? 1.3 : 0.28, 0.09, 'triangle'));
+        break;
+      case 'raise':
+        // Something heavy on the move for two seconds, then a warm chord as the lights come on.
+        for (let i = 0; i < 9; i++) this.thud(at + i * 0.22, 0.34, 0.14, 170 + i * 14);
+        this.blip(46, at, 2.1, 0.16, 'sine', 92);
+        [60, 64, 67, 72, 76].forEach((n, i) => this.blip(hz(n), at + 1.9 + i * 0.09, 1.7, 0.07, 'triangle'));
         break;
       case 'topped':
         [72, 76, 79, 84, 88].forEach((n, i) => this.blip(hz(n), at + i * 0.12, i === 4 ? 1.4 : 0.3, 0.1, 'triangle'));

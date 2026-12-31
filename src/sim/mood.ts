@@ -184,6 +184,13 @@ function nearbyFactor(units: readonly Unit[], u: Unit): MoodFactor {
   add(['cafe', 'restaurant'], home ? T.homeFood : T.officeFood, home ? 'food' : 'lunch');
   if (home) add(['garden'], T.homeGarden, 'a garden');
   add(['gym'], home ? T.homeGym : T.officeGym, 'a gym');
+  // Either wing of the lobby will do; the one below this room gets the credit.
+  const lobby = inReach(units, u, ['lobby']).filter((l) => l.grand);
+  if (lobby.length) {
+    const below = lobby.find((l) => l.col > SHAFT_COL === u.col > SHAFT_COL) ?? lobby[0];
+    sources.push({ id: below.id, value: T.grandLobby, label: 'grand lobby' });
+    names.push('a grand lobby');
+  }
   return {
     key: 'nearby',
     label: 'Nearby',

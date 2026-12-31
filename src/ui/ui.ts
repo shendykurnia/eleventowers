@@ -7,13 +7,12 @@ import { carRefund, moveCost, refundFor } from '../sim/game';
 import { canRemove, unitLabel } from '../sim/grid';
 import { elevatorLoad, faceOf, type Face } from '../sim/mood';
 import { hasFeature, kindUnlocked } from '../sim/onboarding';
-import { builtCount, dailyIncome, liftCapacity, liftOf, needsTenant, runningCost, towerOf, unitsOf, upkeepOn, waitsFor } from '../sim/queries';
+import { builtCount, dailyIncome, isGrand, liftCapacity, liftOf, needsTenant, runningCost, towerOf, unitsOf, upkeepOn, waitsFor } from '../sim/queries';
 import type { GameState, MoodReport, PlaceCheck, RentLevel, Unit, UnitKind } from '../sim/types';
 import { UNIT_COLOR, type Insets, type Overlay } from '../render/towerView';
 import { esc, hex, money, short, signed } from './format';
 import type { HintDef } from './hints';
-import { wallHtml } from './photos';
-import type { Album } from '../sim/album';
+import { lobbySheet, type LobbySheet } from './photos';
 
 export interface UiModel {
   state: GameState;
@@ -39,10 +38,10 @@ export interface UiModel {
   zoomed: boolean;
   /** Whether the speed buttons show. While watching, this follows the player's own game. */
   speedShown: boolean;
-  /** Photos exist, so the menu offers the lobby wall. */
-  hasWall: boolean;
-  /** The lobby wall, while it is on screen, and how many of its newest photos are unseen. */
-  wall: { album: Album; isNew: number } | null;
+  /** What the menu calls the lobby sheet: whatever there is to see in it. Empty while there is nothing. */
+  lobbyName: string;
+  /** The lobby sheet, while it is on screen. */
+  wall: LobbySheet | null;
   /** Set while a bot is playing a game of its own for the player to watch. */
   watch: { say: string; done: boolean } | null;
 }
@@ -117,7 +116,7 @@ export class Ui {
     this.set(this.top, this.topHtml(m));
     this.set(this.bottom, this.bottomHtml(m));
     const closeBtn = `<button class="chip icon" data-act="close" aria-label="Close">${CLOSE}</button>`;
-    const sheet = m.mode !== 'idle' || m.watch ? '' : m.wall ? wallHtml(m.wall.album, m.wall.isNew, closeBtn) : m.selected ? this.sheetHtml(m, m.selected) : '';
+    const sheet = m.mode !== 'idle' || m.watch ? '' : m.wall ? lobbySheet(m.wall, closeBtn, this.lobbyHtml(m.state)) : m.selected ? this.sheetHtml(m, m.selected) : '';
     this.set(this.sheet, sheet);
     this.sheet.hidden = sheet === '';
     this.sheet.classList.toggle('photos', !!m.wall);
@@ -171,7 +170,7 @@ export class Ui {
           `<button class="btn switch" data-act="sfx" role="switch" aria-checked="${m.sfxOn}"><span>Sound effects</span><b>${m.sfxOn ? 'On' : 'Off'}</b></button>` +
           (m.watch
             ? `<button class="btn" data-act="unwatch">Back to my tower</button>`
-            : (m.hasWall ? '<button class="btn" data-act="wall">Lobby photos</button>' : '') +
+            : (m.lobbyName ? `<button class="btn" data-act="wall">${m.lobbyName}</button>` : '') +
               `<button class="btn" data-act="watch">Watch a bot play</button>` +
               `<button class="btn" data-act="reset">${m.confirmReset ? 'Tap again to start over' : 'Start over'}</button>`) +
           `</div>`,
@@ -219,7 +218,7 @@ export class Ui {
       );
     }
     if (m.mode !== 'move' || m.watch) {
-      const cards = BUILD_ORDER.filter((k) => kindUnlocked(s, k))
+      const cards = (['floor', ...BUILD_ORDER] as UnitKind[]).filter((k) => kindUnlocked(s, k))
         .map((k) => {
           const def = DEFS[k];
           const cls = ['card'];
@@ -228,7 +227,7 @@ export class Ui {
           if (k !== 'apartment' && builtCount(s, k) === 0) cls.push('fresh');
           return (
             `<button class="${cls.join(' ')}" id="card-${k}" data-act="pick" data-arg="${k}" aria-pressed="${m.kind === k && m.mode === 'build'}">` +
-            `<span class="sw" style="width:${10 + def.width * 9}px;background:${hex(UNIT_COLOR[k])}"></span>` +
+            `<span class="sw" style="width:${10 + Math.min(4, def.width) * 9}px;background:${hex(UNIT_COLOR[k])}"></span>` +
             `<span class="name">${esc(def.name)}</span><span class="cost">${short(def.cost)}</span></button>`
           );
         })
@@ -236,6 +235,16 @@ export class Ui {
       parts.push(`<div class="tray" role="toolbar" aria-label="Build">${cards}</div>`);
     }
     return parts.join('');
+  }
+
+  /** Under the photos: the one thing the lobby itself can be given. */
+  private lobbyHtml(s: GameState): string {
+    if (!hasFeature(s, 'grandLobby')) return '';
+    if (isGrand(unitsOf(s))) return '<div class="lobbyFoot muted small">Floors 2 to 4 love the grand lobby</div>';
+    return (
+      `<div class="lobbyFoot"><button class="btn" data-act="raiseLobby" ${s.cash < TUNING.grandLobbyCost ? 'disabled' : ''}>Raise the ceiling · ${short(TUNING.grandLobbyCost)}</button>` +
+      '<span class="muted small">Homes and offices on floors 2 to 4 love it</span></div>'
+    );
   }
 
   // ---------- inspector ----------
@@ -256,6 +265,8 @@ export class Ui {
         ? `${hasFeature(s, 'express') ? `${liftOf(s).name} elevator` : 'Elevator'}, floor ${u.floor}`
         : u.kind === 'stairs'
           ? `Stairs, floor ${u.floor - 1} to ${u.floor}`
+          : u.kind === 'floor'
+            ? `Floor ${u.floor}`
           : `${def.name} ${unitLabel(units, u)}`;
     let sub = def.likes;
     if (needsTenant(u.kind)) {
@@ -325,9 +336,9 @@ export class Ui {
 
     const removable = canRemove(units, u);
     const actions: string[] = [];
-    if (u.kind !== 'elevator') actions.push(`<button class="btn" data-act="move">Move · ${short(moveCost(u))}</button>`);
+    if (u.kind !== 'elevator' && u.kind !== 'floor') actions.push(`<button class="btn" data-act="move">Move · ${short(moveCost(u))}</button>`);
     actions.push(
-      `<button class="btn danger" data-act="demolish" ${removable.ok ? '' : 'disabled'}>${m.confirmDemolish ? 'Tap again to demolish' : `Demolish · +${short(refundFor(u))}`}</button>`,
+      `<button class="btn danger" data-act="demolish" ${removable.ok ? '' : 'disabled'}>${m.confirmDemolish ? 'Tap again to demolish' : `Demolish · +${short(refundFor(u, false, units))}`}</button>`,
     );
     parts.push(`<div class="sheetBtns">${actions.join('')}</div>`);
     if (!removable.ok && removable.reason) parts.push(`<div class="muted small">${esc(removable.reason)}</div>`);
@@ -336,11 +347,12 @@ export class Ui {
 
   // ---------- hints, ribbons, floats ----------
 
-  setHint(def: HintDef | null): void {
+  setHint(def: HintDef | null, words = def?.text ?? ''): void {
     if (def === this.hintDef) return;
+    if (!def) this.bottom.classList.remove('hinted');
     this.hintDef = def;
     // The old words stay in place while the pill fades out.
-    if (def) this.hint.textContent = def.text;
+    if (def) this.hint.textContent = words;
     this.hint.classList.toggle('show', !!def);
   }
 
@@ -380,6 +392,8 @@ export class Ui {
     this.hint.style.transform = `translate(${Math.round(left)}px, ${Math.round(y)}px)`;
     this.hint.style.setProperty('--ax', `${Math.round(Math.max(14, Math.min(hw - 14, x - left)))}px`);
     this.hint.dataset.arrow = arrow;
+    // Undo makes way for a hint that points down at the tray.
+    this.bottom.classList.toggle('hinted', arrow === 'down');
   }
 
   /** A line that slides in under the top bar and leaves by itself. */

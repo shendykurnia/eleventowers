@@ -4,6 +4,20 @@
 import type { RentLevel, UnitDef, UnitKind } from './types';
 
 export const DEFS: Record<UnitKind, UnitDef> = {
+  floor: {
+    // Built first, then filled. An empty one earns nothing, so there is no need to punish leaving
+    // one empty. At this price a tower takes the bot as long as it did before floors were built
+    // on their own (measured: 6.5 days to top out).
+    kind: 'floor',
+    name: 'Floor',
+    role: 'structure',
+    width: 11,
+    cost: 10_000,
+    income: 0,
+    upkeep: 0,
+    open: [],
+    likes: 'Empty. Rooms can go anywhere on it.',
+  },
   lobby: {
     kind: 'lobby',
     name: 'Lobby',
@@ -20,7 +34,7 @@ export const DEFS: Record<UnitKind, UnitDef> = {
     name: 'Elevator',
     role: 'service',
     width: 1,
-    cost: 10_000,
+    cost: 5_000,
     income: 0,
     upkeep: 500,
     open: [],
@@ -149,7 +163,7 @@ export const ELEVATORS: LiftDef[] = [
   { name: 'Sky', price: 300_000, maxCars: 4, perCar: 28, perFloor: 0, pitch: '4 cars, 28 rooms each. No floor is too high' },
 ];
 
-/** The order units appear in the build tray. */
+/** The order rooms appear in the build tray, after Floor. */
 export const BUILD_ORDER: UnitKind[] = ['apartment', 'office', 'cafe', 'kiosk', 'elevator', 'restaurant', 'garden', 'gym', 'stairs'];
 
 export const RENT: Record<RentLevel, { income: number; mood: number; label: string }> = {
@@ -159,7 +173,8 @@ export const RENT: Record<RentLevel, { income: number; mood: number; label: stri
 };
 
 export const TUNING = {
-  startCash: 70_000,
+  /** Two floors and three homes, with nothing left over. */
+  startCash: 80_000,
   /** The first morning starts at 08:00. */
   startMinute: 8 * 60,
   /** Game minutes per real second at 1x. A day takes 3 minutes. */
@@ -234,6 +249,12 @@ export const TUNING = {
   officeFood: 8,
   officeGym: 4,
 
+  // The grand lobby: homes and offices within reach of it (floors 2 to 4) like coming home to it.
+  // Once, for good, with no running cost. Measured on a finished tower it adds about $3k a day,
+  // so it is bought for the look and for the choice of who lives low down, not as an investment.
+  grandLobbyCost: 250_000,
+  grandLobby: 8,
+
   // Businesses
   cafeBase: 30,
   cafeByElevator: 15,
@@ -249,8 +270,11 @@ export const TUNING = {
   gymMaxMembers: 10,
   rivalPenalty: 15,
 
-  /** Reaching this floor "tops out" the tower. */
+  /** A room on every floor up to this one "tops out" the tower. */
   topOutFloor: 11,
+
+  /** Cash for a day's check-off on the weekly card. A gift, not income, so it never counts toward a money photo. */
+  weeklyGift: 10_000,
 
   /** Days a family has to stay for the Old Friends photo. */
   oldFriendDays: 10,

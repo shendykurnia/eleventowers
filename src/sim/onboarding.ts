@@ -3,12 +3,12 @@
 
 import { dayOf, MIN_PER_DAY } from './clock';
 import { DEFS, TUNING as T } from './defs';
-import { canPlace, elevatorTop, spareCells } from './grid';
+import { builtFloors, canPlace, elevatorTop, isRoom, spareCells } from './grid';
 import { elevatorLoad, factorValue, moodReport } from './mood';
 import { builtCount, liftCapacity, liftOf, occupiedCount, rideFor, roomCount, tenantCount, towerOf, unitsOf } from './queries';
 import type { GameState, UnitKind } from './types';
 
-export type Feature = 'inspector' | 'speed' | 'previewFace' | 'previewTags' | 'noiseView' | 'moodView' | 'rentDial' | 'counter' | 'cars' | 'upkeep' | 'express';
+export type Feature = 'inspector' | 'speed' | 'previewFace' | 'previewTags' | 'noiseView' | 'moodView' | 'rentDial' | 'counter' | 'cars' | 'upkeep' | 'express' | 'grandLobby';
 
 export interface Step {
   id: string;
@@ -24,6 +24,8 @@ export interface Step {
 
 /** About two real minutes at 1x. */
 const PATIENCE = 16;
+/** The first two follow straight on from what the player did. */
+const AT_ONCE = ['firstFloor', 'firstHome'];
 /** Chained steps keep at least this many game minutes apart, so unlocks never arrive in a burst. */
 const MIN_GAP = 120;
 
@@ -39,7 +41,8 @@ function hasPoorAccess(state: GameState): boolean {
 }
 
 export const STEPS: Step[] = [
-  { id: 'start', trigger: () => true, kinds: ['apartment'] },
+  { id: 'start', trigger: () => true, kinds: ['floor'] },
+  { id: 'firstFloor', after: 'start', trigger: (s) => builtFloors(unitsOf(s)) > 1, kinds: ['apartment'] },
   { id: 'firstHome', after: 'start', trigger: (s) => builtCount(s, 'apartment') >= 1 },
   {
     id: 'inspector',
@@ -85,7 +88,7 @@ export const STEPS: Step[] = [
     id: 'elevator',
     after: 'kiosk',
     fallbackHours: PATIENCE,
-    trigger: (s) => unitsOf(s).some((u) => u.floor >= 3 && u.kind !== 'elevator'),
+    trigger: (s) => unitsOf(s).some((u) => u.floor >= 3 && isRoom(u)),
     grant: 30_000,
     kinds: ['elevator'],
   },
@@ -167,6 +170,19 @@ export const STEPS: Step[] = [
       return since('toppedOut') >= 4 * MIN_PER_DAY || (since('toppedOut') >= 2 * MIN_PER_DAY && since('express') >= MIN_PER_DAY / 2);
     },
   },
+  {
+    // A high ceiling for the lobby, once the first photos have been and gone. It waits until
+    // it can be paid for, but not forever, and it keeps clear of the Express elevator.
+    id: 'grandLobby',
+    after: 'album',
+    trigger: (s) => {
+      const album = s.minute - s.unlocked.album;
+      const express = s.unlocked.express === undefined ? Infinity : s.minute - s.unlocked.express;
+      if (album >= 7 * MIN_PER_DAY) return express >= MIN_PER_DAY;
+      return album >= 4 * MIN_PER_DAY && express >= 2 * MIN_PER_DAY && s.cash >= T.grandLobbyCost;
+    },
+    features: ['grandLobby'],
+  },
 ];
 
 export function isUnlocked(state: GameState, stepId: string): boolean {
@@ -181,12 +197,12 @@ export function hasFeature(state: GameState, feature: Feature): boolean {
   return STEPS.some((s) => s.features?.includes(feature) && isUnlocked(state, s.id));
 }
 
-/** The cheapest thing the player could build right now. */
+/** The cheapest room the player could build right now. A floor alone earns nothing, so it does not count. */
 export function cheapestCost(state: GameState): number {
   let min = Infinity;
   for (const step of STEPS) {
     if (!isUnlocked(state, step.id)) continue;
-    for (const kind of step.kinds ?? []) min = Math.min(min, DEFS[kind].cost);
+    for (const kind of step.kinds ?? []) if (kind !== 'floor') min = Math.min(min, DEFS[kind].cost);
   }
   return min;
 }
@@ -199,7 +215,7 @@ export function checkOnboarding(state: GameState): void {
     if (step.after) {
       if (!isUnlocked(state, step.after)) continue;
       since = state.minute - state.unlocked[step.after];
-      if (step.id !== 'firstHome' && since < MIN_GAP) continue;
+      if (!AT_ONCE.includes(step.id) && since < MIN_GAP) continue;
     }
     const byTrigger = step.trigger(state);
     const byPatience = step.fallbackHours !== undefined && since >= step.fallbackHours * 60;

@@ -2,7 +2,9 @@
 
 import { hasPhoto, photoDef, PHOTOS, type Album } from '../sim/album';
 import type { PhotoId } from '../sim/types';
-import { esc } from './format';
+import { TUNING } from '../sim/defs';
+import { PER_CARD } from '../sim/weekly';
+import { esc, short } from './format';
 
 const NIGHT = '#1b2745';
 const DAY = '#8fc7ee';
@@ -28,6 +30,9 @@ const PICTURES: Record<PhotoId, string> = {
   toppingOut:
     sky(DAY) + `<rect x="24" y="14" width="24" height="34" fill="${WALL}"/>` + windows(27.5, 18, 3, 4, WARM) +
     `<path d="M36 14 V3" stroke="${PAPER}" stroke-width="1.6"/><path d="M36.6 3 L47 6 L36.6 9.5 Z" fill="${AMBER}"/>`,
+  grandOpening:
+    sky('#3b4778') + floor('#8a6a4a') + `<path d="M8 40 V20 a7 7 0 0 1 14 0 V40 Z M50 40 V20 a7 7 0 0 1 14 0 V40 Z" fill="${WARM}"/><path d="M36 0 V11" stroke="${AMBER}" stroke-width="1.6"/><path d="M27 13 Q36 25 45 13 Z" fill="${AMBER}"/>` +
+    [29, 36, 43].map((x) => `<circle cx="${x}" cy="12" r="2" fill="${PAPER}"/>`).join('') + person(36, 27, TEAL, 3.4),
   oldFriends: sky(DUSK) + floor(WALL) + person(27, 20, TEAL) + person(45, 20, AMBER) + person(36, 27, CORAL, 3.4) + heart(36, 9),
   changedMind:
     sky(WARM) + floor(WALL) + `<rect x="42" y="8" width="18" height="32" fill="#7a5a3c"/><circle cx="46" cy="25" r="1.3" fill="${AMBER}"/>` +
@@ -57,7 +62,40 @@ const PICTURES: Record<PhotoId, string> = {
 
 const PER_ROW = 3;
 
-export function wallHtml(album: Album, isNew: number, close: string): string {
+export interface LobbySheet {
+  /** Null until the photo wall has opened. */
+  album: Album | null;
+  /** How many of the newest photos are being seen for the first time. */
+  isNew: number;
+  /** Null until the noticeboard is up. */
+  week: { stamps: number; mission: { text: string; count: number; goal: number; canSwap: boolean } | null } | null;
+}
+
+/** The noticeboard: five pips and today's small mission. A day not used looks blank, never missed. */
+function weekHtml(week: NonNullable<LobbySheet['week']>): string {
+  const pips = Array.from({ length: PER_CARD }, (_, i) => `<i class="${i < week.stamps ? 'on' : ''}"></i>`).join('');
+  const m = week.mission;
+  const full = week.stamps >= PER_CARD;
+  const today = m
+    ? `<div class="weekToday"><b>${esc(m.text)}</b>${m.goal > 1 ? `<span class="muted">${m.count} of ${m.goal}</span>` : ''}</div>` +
+      `<div class="weekFoot"><span class="muted small">${short(TUNING.weeklyGift)} when it is done</span>${m.canSwap ? '<button class="btn" data-act="swapMission">Something else</button>' : ''}</div>`
+    : `<div class="weekToday"><b>${full ? 'This card is full' : 'Done for today'}</b></div><div class="muted small">${full ? 'A new one goes up on Monday' : 'Something new goes up tomorrow'}</div>`;
+  return (
+    `<div class="week"><div class="weekHead"><span>This week</span><span class="pips" role="img" aria-label="${week.stamps} of ${PER_CARD} done">${pips}</span></div>${today}` +
+    `${full ? '' : `<div class="muted small">${PER_CARD} days, any days, open the crate in the lobby</div>`}</div>`
+  );
+}
+
+/** The lobby sheet: the week and the photos scroll, and `footer` stays put below them. */
+export function lobbySheet({ album, isNew, week }: LobbySheet, close: string, footer = ''): string {
+  const sub = album ? 'Photos go up when something special happens' : 'Where everyone comes in';
+  return (
+    `<div class="sheetHead"><div class="sheetTitle"><b>Lobby</b><span class="muted">${sub}</span></div>${close}</div>` +
+    `<div class="lobbyBody">${week ? weekHtml(week) : ''}${album ? wallHtml(album, isNew) : ''}</div>${footer}`
+  );
+}
+
+function wallHtml(album: Album, isNew: number): string {
   const frames = album.photos
     .map((p, i) => {
       const def = photoDef(p.id);
@@ -73,8 +111,5 @@ export function wallHtml(album: Album, isNew: number, close: string): string {
     const blanks = PER_ROW - (frames.length % PER_ROW);
     for (let i = 0; i < blanks; i++) frames.push('<li class="frame blank" aria-hidden="true"><i></i></li>');
   }
-  return (
-    `<div class="sheetHead"><div class="sheetTitle"><b>Lobby wall</b><span class="muted">Photos go up when something special happens</span></div>${close}</div>` +
-    `<ul class="wall">${frames.join('')}</ul>`
-  );
+  return `<ul class="wall">${frames.join('')}</ul>`;
 }

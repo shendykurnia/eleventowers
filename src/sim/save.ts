@@ -1,6 +1,7 @@
 // Saving is local first: the whole game lives in one JSON string on the device.
 
 import { SAVE_VERSION } from './game';
+import { LOBBY_FLOOR, topFloor } from './grid';
 import type { GameState } from './types';
 
 const KEY = 'eleventowers.save.v1';
@@ -26,6 +27,14 @@ export function loadGame(store: KeyValueStore): GameState | null {
     for (const tower of data.towers) {
       tower.cars ??= 1;
       tower.lift ??= 0;
+      // And from before floors were built on their own: every storey in use becomes one.
+      const top = topFloor(tower.units);
+      if (top > LOBBY_FLOOR && !tower.units.some((u) => u.kind === 'floor')) {
+        for (let floor = LOBBY_FLOOR + 1; floor <= top; floor++) {
+          tower.units.push({ id: tower.nextId++, kind: 'floor', floor, col: 0, mood: 50, tenant: null, noticeDays: 0, depositPaid: false, rent: 'normal' });
+        }
+        data.unlocked.firstFloor ??= data.unlocked.start ?? 0;
+      }
     }
     return data;
   } catch {

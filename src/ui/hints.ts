@@ -2,9 +2,9 @@
 // hints do not take input and nothing waits for them.
 
 import { TUNING } from '../sim/defs';
-import { canPlace, elevatorTop, SHAFT_COL, spareCells } from '../sim/grid';
+import { builtFloors, canPlace, COLS, elevatorTop, emptyBelowTop, SHAFT_COL, spareCells } from '../sim/grid';
 import { factorValue, moodReport } from '../sim/mood';
-import { builtCount, towerOf, unitsOf } from '../sim/queries';
+import { builtCount, isGrand, towerOf, unitsOf } from '../sim/queries';
 import type { GameState, Unit, UnitKind } from '../sim/types';
 import type { Overlay, Slot } from '../render/towerView';
 
@@ -12,6 +12,8 @@ import type { Overlay, Slot } from '../render/towerView';
 export type Anchor = 'line' | 'place' | 'clock' | `view:${'noise' | 'mood'}` | `build:${UnitKind}`;
 
 export interface HintContext {
+  /** Is a room in hand, being placed or moved? */
+  placing: boolean;
   state: GameState;
   buildKind: UnitKind | null;
   selectedId: number | null;
@@ -24,6 +26,8 @@ export interface HintContext {
 export interface HintDef {
   id: string;
   text: string;
+  /** Words that depend on the tower, in place of `text`. */
+  say?: (c: HintContext) => string;
   anchor: Anchor;
   /** Seconds on screen. 0 means it stays until it is no longer needed. */
   ttl: number;
@@ -49,11 +53,32 @@ const built = (kind: UnitKind) => (c: HintContext) => builtCount(c.state, kind) 
 export const HINTS: Record<string, HintDef> = {
   buildFirst: {
     id: 'buildFirst',
-    text: 'Tap to build your first home',
+    text: 'Tap to add your first floor',
+    anchor: 'build:floor',
+    ttl: 0,
+    done: (c) => builtFloors(unitsOf(c.state)) > 1,
+    pulse: () => ({ floor: 2, col: 0, width: COLS }),
+  },
+  homeOnIt: {
+    id: 'homeOnIt',
+    text: 'Now build a home on it',
     anchor: 'build:apartment',
     ttl: 0,
-    done: (c) => builtCount(c.state, 'apartment') > 0 || c.buildKind !== null,
+    immediate: true,
+    done: (c) => builtCount(c.state, 'apartment') > 0 || c.buildKind !== null || builtFloors(unitsOf(c.state)) < 2,
     pulse: () => ({ floor: 2, col: 0, width: 2 }),
+  },
+  gapBelow: {
+    id: 'gapBelow',
+    text: 'A floor still needs a room',
+    say: (c) => `Floor ${emptyBelowTop(unitsOf(c.state)) ?? ''} still needs a room`,
+    anchor: 'line',
+    ttl: 14,
+    done: (c) => emptyBelowTop(unitsOf(c.state)) === null,
+    pulse: (c) => {
+      const floor = emptyBelowTop(unitsOf(c.state));
+      return floor === null ? null : { floor, col: 0, width: COLS };
+    },
   },
   placeHere: {
     id: 'placeHere',
@@ -163,6 +188,22 @@ export const HINTS: Record<string, HintDef> = {
     done: (c) => c.wallOpen,
     pulse: () => ({ floor: 1, col: 0, width: SHAFT_COL }),
   },
+  grandLobby: {
+    id: 'grandLobby',
+    text: 'New: Grand lobby. Tap the lobby',
+    anchor: 'line',
+    ttl: 20,
+    done: (c) => c.wallOpen || isGrand(unitsOf(c.state)),
+    pulse: () => ({ floor: 1, col: 0, width: SHAFT_COL }),
+  },
+  board: {
+    id: 'board',
+    text: 'A noticeboard went up in the lobby',
+    anchor: 'line',
+    ttl: 20,
+    done: (c) => c.wallOpen,
+    pulse: () => ({ floor: 1, col: SHAFT_COL - 1, width: 1 }),
+  },
   toppedOut: { id: 'toppedOut', text: 'Tower 1 topped out. Ten more plots are waiting', anchor: 'line', ttl: 12, done: () => false },
 };
 
@@ -187,6 +228,7 @@ export const STEP_HINTS: Record<string, string[]> = {
   rentDial: ['rentDial'],
   toppedOut: ['toppedOut'],
   album: ['album'],
+  grandLobby: ['grandLobby'],
 };
 
 /** Hints wait at least this many seconds between one starting and the next. */
@@ -196,6 +238,7 @@ export class HintQueue {
   private queue: string[] = [];
   private current: { def: HintDef; since: number } | null = null;
   private lastStart = -Infinity;
+  private lastNow = 0;
 
   /** Adds a hint to the line. Skipped if it has been shown before, unless forced. */
   enqueue(id: string, state: GameState, force = false): void {
@@ -210,7 +253,15 @@ export class HintQueue {
 
   /** Call every frame with the time in seconds. Returns the hint to show, if any. */
   update(now: number, c: HintContext): HintDef | null {
+    const passed = now - this.lastNow;
+    this.lastNow = now;
+    // With something in hand, a pointer at the tray would cover the Place button. It waits, clock stopped.
+    const waits = (def: HintDef) => c.placing && def.anchor.startsWith('build:');
     const cur = this.current;
+    if (cur && waits(cur.def) && !cur.def.done(c)) {
+      cur.since += passed;
+      return null;
+    }
     if (cur && (cur.def.done(c) || (cur.def.ttl > 0 && now - cur.since >= cur.def.ttl))) this.current = null;
     while (!this.current && this.queue.length) {
       const next = HINTS[this.queue[0]];
@@ -219,7 +270,7 @@ export class HintQueue {
         if (!c.state.hintsSeen.includes(next.id)) c.state.hintsSeen.push(next.id);
         continue;
       }
-      if (!next.immediate && now - this.lastStart < SPACING) break;
+      if (waits(next) || (!next.immediate && now - this.lastStart < SPACING)) break;
       this.queue.shift();
       this.current = { def: next, since: now };
       this.lastStart = now;

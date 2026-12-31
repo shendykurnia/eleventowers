@@ -243,6 +243,10 @@ button:focus-visible {
   border-radius: 20px;
 }
 
+.hinted > .undo {
+  margin-bottom: 38px;
+}
+
 .strip {
   width: 100%;
   max-width: 560px;
@@ -506,8 +510,73 @@ button:focus-visible {
   display: grid;
   grid-template-columns: repeat(3, minmax(0, 1fr));
   gap: 12px 10px;
+}
+
+.lobbyBody {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  min-height: 0;
   overflow-y: auto;
   overscroll-behavior: contain;
+}
+
+.week {
+  flex: none;
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+  padding: 11px 12px;
+  border-radius: 12px;
+  background: var(--panel-2);
+}
+
+.weekHead,
+.weekToday,
+.weekFoot {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+}
+
+.weekHead {
+  color: var(--muted);
+  font-size: 13px;
+}
+
+.weekToday b {
+  font-size: 15px;
+}
+
+.weekToday .muted {
+  white-space: nowrap;
+}
+
+.pips {
+  display: inline-flex;
+  gap: 6px;
+}
+
+.pips i {
+  width: 13px;
+  height: 13px;
+  border-radius: 50%;
+  border: 2px solid var(--muted);
+}
+
+.pips i.on {
+  border-color: var(--amber);
+  background: var(--amber);
+}
+
+.lobbyFoot {
+  flex: none;
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  padding-top: 10px;
+  border-top: 1px solid var(--line);
 }
 
 .frame {

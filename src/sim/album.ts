@@ -5,7 +5,7 @@
 import { dayOf, hourOf } from './clock';
 import { TUNING as T } from './defs';
 import { unitLabel } from './grid';
-import { towerOf } from './queries';
+import { isGrand, towerOf } from './queries';
 import type { KeyValueStore } from './save';
 import type { GameEvent, GameState, PhotoId, Unit } from './types';
 
@@ -18,6 +18,7 @@ export interface PhotoDef {
 /** Also the order in which photos are handed out when several are due on the same night. */
 export const PHOTOS: PhotoDef[] = [
   { id: 'toppingOut', name: 'Topping Out', line: 'Your tower reached floor 11.' },
+  { id: 'grandOpening', name: 'Grand Opening', line: 'Your lobby got a high ceiling.' },
   { id: 'bigDay', name: 'Big Day', line: 'You earned $200k in one day.' },
   { id: 'bestTable', name: 'Best Table', line: 'Your restaurant scored 100.' },
   { id: 'cousins', name: 'Cousins', line: 'Two families with the same name.' },
@@ -91,6 +92,7 @@ export function moments(state: GameState, happened: readonly GameEvent[], rent =
 
   // Midnight has just closed the books on the day before.
   const week = state.week ?? [];
+  if (isGrand(units)) add('grandOpening', '', units.find((u) => u.kind === 'lobby')!.id, true, day - 1);
   if (state.lastDay && state.lastDay.income >= T.bigDay) add('bigDay', '', null, true, state.lastDay.day);
   if (week.length === 7 && week.reduce((a, b) => a + b, 0) >= T.goldenWeek) add('goldenWeek', '', null, true, day - 1);
   const table = units.find((u) => u.kind === 'restaurant' && u.mood >= 99.5);
