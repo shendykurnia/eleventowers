@@ -667,6 +667,10 @@ button:focus-visible {
   }
 }
 
+.rentRow > .muted {
+  white-space: nowrap;
+}
+
 .carBtns {
   display: flex;
   flex-wrap: wrap;

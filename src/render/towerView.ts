@@ -58,6 +58,8 @@ export interface Scene {
   speed: number;
   /** Elevator cars in the shaft. */
   cars: number;
+  /** Which kind of elevator: 0 standard, 1 express, 2 sky. */
+  lift: number;
   flag: boolean;
 }
 
@@ -98,7 +100,11 @@ const BODY: Record<UnitKind, number> = {
   gym: 0xc85a44,
   garden: 0x24513a,
   stairs: 0x56638f,
+  kiosk: 0x7a5aa6,
 };
+
+/** Elevator cars: amber for standard, teal for express, white for sky. */
+const CAR_COLOR = [COLOR.amber, COLOR.teal, 0xf2f5ff];
 
 /** The wall colour of each unit, for swatches in the UI. */
 export const UNIT_COLOR: Readonly<Record<UnitKind, number>> = BODY;
@@ -113,6 +119,7 @@ const LIT: Record<UnitKind, number> = {
   gym: 0xffd9cf,
   garden: 0x6fcf86,
   stairs: 0xc3cdea,
+  kiosk: 0xffd98a,
 };
 
 /** Hours when a unit's windows glow. */
@@ -468,7 +475,8 @@ export class TowerView {
       this.dirty = false;
       this.redraw(scene, hour);
     }
-    this.crowd.update(dt * scene.speed, scene.units, scene.minute, scene.cars);
+    this.crowd.update(dt * scene.speed, scene.units, scene.minute, scene.cars, 1 + scene.lift * 0.6);
+    this.liftTier = scene.lift;
     this.crowd.draw(this.peopleLayer, this.reducedMotion);
     this.drawCar();
     this.drawPulse(scene);
@@ -585,6 +593,7 @@ export class TowerView {
   private windowColor(u: Unit, hour: number, day: number): number {
     if (u.kind === 'garden') return mix(0x3f8f58, LIT.garden, day);
     if (u.kind === 'stairs') return mix(0x8e9bc4, LIT.stairs, day);
+    if (u.kind === 'kiosk') return LIT.kiosk;
     if (needsTenant(u.kind) && !u.tenant) return COLOR.glassDark;
     const lights = LIGHTS[u.kind] ?? [];
     if (lights.some((w) => inWindow(hour, w))) return LIT[u.kind];
@@ -636,6 +645,12 @@ export class TowerView {
         case 'garden':
           g.rect(cx + 13, top + 20, 2, 12).fill({ color: 0x1a3a29, alpha });
           g.circle(cx + 14, top + 15, 7.5).fill({ color: glass, alpha });
+          break;
+        case 'kiosk':
+          // A striped awning over a lit counter.
+          g.rect(cx + 4, top + 15, 20, 12).fill({ color: glass, alpha });
+          g.rect(cx + 4, top + 27, 20, 5).fill({ color: 0x3f2d5e, alpha });
+          for (let i = 0; i < 4; i++) g.rect(cx + 3 + i * 5.5, top + 9, 5.5, 6).fill({ color: i % 2 ? 0xf6efe0 : 0xe2574c, alpha });
           break;
         case 'stairs':
           // A flight going down to the floor below, with a handrail.
@@ -717,6 +732,8 @@ export class TowerView {
   }
 
   /** The elevator car is decoration: it travels more during rush hours. */
+  private liftTier = 0;
+
   /** The cars go where the people waiting for them need them to go. Several share the shaft side by side. */
   private drawCar(): void {
     const floors = this.crowd.carFloors;
@@ -727,7 +744,7 @@ export class TowerView {
     const left = unitX(SHAFT_COL) + (CELL_W - 2 - room) / 2;
     this.cars.clear();
     floors.forEach((y, i) => {
-      this.cars.roundRect(left + i * (w + gapX), -y * FLOOR_H + 5, w, FLOOR_H - 8, Math.min(3, w / 3)).fill(COLOR.amber);
+      this.cars.roundRect(left + i * (w + gapX), -y * FLOOR_H + 5, w, FLOOR_H - 8, Math.min(3, w / 3)).fill(CAR_COLOR[this.liftTier] ?? COLOR.amber);
     });
   }
 

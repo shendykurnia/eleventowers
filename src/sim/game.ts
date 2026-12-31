@@ -1,11 +1,11 @@
 // The game loop and the player's actions. Pure state changes: no drawing, no timers.
 
 import { dayOf, hourOf, MIN_PER_HOUR } from './clock';
-import { DEFS, TUNING as T } from './defs';
+import { DEFS, ELEVATORS, TUNING as T } from './defs';
 import { canPlace, canRemove, leftHanging, LOBBY_FLOOR, SHAFT_COL } from './grid';
 import { allReports, moodReport } from './mood';
 import { checkOnboarding, cheapestCost, hasFeature, kindUnlocked } from './onboarding';
-import { hourlyIncome, needsTenant, towerOf, waitsFor } from './queries';
+import { hourlyIncome, liftOf, needsTenant, rideFor, runningCost, towerOf, upkeepOn } from './queries';
 import { pick, rand } from './rng';
 import type { GameState, PlaceCheck, RentLevel, Tower, Unit, UnitKind } from './types';
 
@@ -26,7 +26,7 @@ function newUnit(tower: Tower, kind: UnitKind, floor: number, col: number): Unit
 }
 
 export function createGame(seed = 1): GameState {
-  const tower: Tower = { units: [], nextId: 1, toppedOut: false, cars: 1 };
+  const tower: Tower = { units: [], nextId: 1, toppedOut: false, cars: 1, lift: 0 };
   tower.units.push(newUnit(tower, 'lobby', LOBBY_FLOOR, 0));
   tower.units.push(newUnit(tower, 'elevator', LOBBY_FLOOR, SHAFT_COL));
   tower.units.push(newUnit(tower, 'lobby', LOBBY_FLOOR, SHAFT_COL + 1));
@@ -73,7 +73,7 @@ export function place(state: GameState, kind: UnitKind, floor: number, col: numb
   state.cash -= cost;
   const unit = newUnit(tower, kind, floor, col);
   tower.units.push(unit);
-  unit.mood = moodReport(tower.units, unit, waitsFor(state))?.total ?? 50;
+  unit.mood = moodReport(tower.units, unit, rideFor(state))?.total ?? 50;
   afterLayoutChange(state);
   return { ok: true, unit };
 }
@@ -140,7 +140,8 @@ export function carRefund(): number {
 export function addCar(state: GameState): ActionResult {
   const tower = towerOf(state);
   if (!hasFeature(state, 'cars')) return { ok: false, reason: 'Not available yet.' };
-  if (tower.cars >= T.carMax) return { ok: false, reason: `The shaft holds ${T.carMax} cars.` };
+  const max = liftOf(state).maxCars;
+  if (tower.cars >= max) return { ok: false, reason: `This elevator holds ${max} cars.` };
   if (state.cash < T.carCost) return { ok: false, reason: 'Not enough cash yet.' };
   state.cash -= T.carCost;
   tower.cars += 1;
@@ -154,6 +155,35 @@ export function removeCar(state: GameState): ActionResult {
   tower.cars -= 1;
   const refund = carRefund();
   state.cash += refund;
+  return { ok: true, refund };
+}
+
+/** Swaps the elevator for the next kind up. The cars already bought stay. */
+export function upgradeLift(state: GameState): ActionResult {
+  const tower = towerOf(state);
+  const next = ELEVATORS[tower.lift + 1];
+  if (!next) return { ok: false, reason: 'The best elevator there is.' };
+  if (!hasFeature(state, 'express')) return { ok: false, reason: 'Not available yet.' };
+  if (state.cash < next.price) return { ok: false, reason: 'Not enough cash yet.' };
+  state.cash -= next.price;
+  tower.lift += 1;
+  afterLayoutChange(state);
+  return { ok: true };
+}
+
+/** Takes back an upgrade just made, for the full price. Only offered for a few seconds. */
+export function undoLift(state: GameState): ActionResult {
+  const tower = towerOf(state);
+  if (tower.lift <= 0) return { ok: false };
+  const refund = ELEVATORS[tower.lift].price;
+  tower.lift -= 1;
+  // A car that only the bigger elevator had room for goes back too.
+  while (tower.cars > liftOf(state).maxCars) {
+    tower.cars -= 1;
+    state.cash += T.carCost;
+  }
+  state.cash += refund;
+  afterLayoutChange(state);
   return { ok: true, refund };
 }
 
@@ -202,6 +232,10 @@ function midnight(state: GameState): void {
   const day = dayOf(state.minute) - 1;
   state.lastDay = { day, income: Math.round(state.today.income), upkeep: Math.round(state.today.upkeep) };
   state.events.push({ type: 'dayEnd', ...state.lastDay });
+  if (state.lastDay.upkeep > state.lastDay.income && !state.lossWarned) {
+    state.lossWarned = true;
+    state.events.push({ type: 'loss' });
+  }
   state.today = { income: 0, upkeep: 0 };
 }
 
@@ -214,9 +248,10 @@ function onHour(state: GameState): void {
   // Money for the hour that just ended.
   let income = 0;
   let upkeep = 0;
+  const charged = upkeepOn(state);
   for (const u of units) {
     income += hourlyIncome(u, ended);
-    if (u.floor > LOBBY_FLOOR) upkeep += DEFS[u.kind].upkeep / 24;
+    upkeep += runningCost(u, charged) / 24;
   }
   upkeep += ((towerOf(state).cars - 1) * T.carUpkeep) / 24;
   state.cash += income - upkeep;
@@ -224,7 +259,7 @@ function onHour(state: GameState): void {
   state.today.upkeep += upkeep;
 
   // Moods drift toward what the layout deserves; empty units fill if the spot suits someone.
-  const reports = allReports(units, waitsFor(state));
+  const reports = allReports(units, rideFor(state));
   for (const u of units) {
     const target = reports.get(u.id)?.total;
     if (target === undefined) continue;

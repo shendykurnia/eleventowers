@@ -34,7 +34,7 @@ export const DEFS: Record<UnitKind, UnitDef> = {
     width: 2,
     cost: 20_000,
     income: 4_000,
-    upkeep: 0,
+    upkeep: 1_000,
     open: [],
     likes: 'Quiet evenings, a view, food close by.',
   },
@@ -45,7 +45,7 @@ export const DEFS: Record<UnitKind, UnitDef> = {
     width: 3,
     cost: 36_000,
     income: 6_000,
-    upkeep: 0,
+    upkeep: 2_000,
     open: [],
     likes: 'Low floors by the elevator. Empty at night.',
   },
@@ -56,7 +56,7 @@ export const DEFS: Record<UnitKind, UnitDef> = {
     width: 2,
     cost: 30_000,
     income: 5_000,
-    upkeep: 0,
+    upkeep: 1_500,
     open: [{ from: 7, to: 18 }],
     likes: 'Offices within 3 floors, a spot by the elevator.',
     noise: { level: 10, day: true, evening: false, label: 'café' },
@@ -68,7 +68,7 @@ export const DEFS: Record<UnitKind, UnitDef> = {
     width: 4,
     cost: 90_000,
     income: 12_000,
-    upkeep: 0,
+    upkeep: 4_000,
     open: [
       { from: 12, to: 14 },
       { from: 18, to: 23 },
@@ -83,7 +83,7 @@ export const DEFS: Record<UnitKind, UnitDef> = {
     width: 4,
     cost: 70_000,
     income: 8_000,
-    upkeep: 0,
+    upkeep: 2_500,
     open: [{ from: 6, to: 22 }],
     likes: 'Homes and offices within 3 floors. Loud.',
     noise: { level: 28, day: true, evening: true, label: 'gym' },
@@ -110,10 +110,47 @@ export const DEFS: Record<UnitKind, UnitDef> = {
     open: [],
     likes: 'Fits a spare cell. Rooms within 2 cells like the shortcut.',
   },
+  kiosk: {
+    // Something for the single cell that two-wide rooms leave over. It has no feelings and
+    // bothers nobody; it just earns a little, always the same.
+    kind: 'kiosk',
+    name: 'Kiosk',
+    role: 'amenity',
+    width: 1,
+    cost: 4_000,
+    income: 500,
+    upkeep: 0,
+    open: [],
+    likes: 'Fits a spare cell. Earns a little.',
+  },
 };
 
+export interface LiftDef {
+  name: string;
+  /** What it costs to upgrade to this from the one before. */
+  price: number;
+  maxCars: number;
+  /** Rooms each car serves comfortably. Past that, everyone waits. */
+  perCar: number;
+  /** Access a room loses for every floor it is above the lobby. */
+  perFloor: number;
+  /** One line for the upgrade button. */
+  pitch: string;
+}
+
+/**
+ * The elevator comes in three kinds, bought in order. Running costs are the same for all,
+ * so an upgrade never makes a day cost more. Rooms get upgrades of the same shape later:
+ * one level, bought from the inspector, one effect, no extra running cost.
+ */
+export const ELEVATORS: LiftDef[] = [
+  { name: 'Standard', price: 0, maxCars: 2, perCar: 14, perFloor: 0.5, pitch: '' },
+  { name: 'Express', price: 150_000, maxCars: 3, perCar: 20, perFloor: 0.25, pitch: '3 cars, 20 rooms each. High floors lose half as much Access' },
+  { name: 'Sky', price: 300_000, maxCars: 4, perCar: 28, perFloor: 0, pitch: '4 cars, 28 rooms each. No floor is too high' },
+];
+
 /** The order units appear in the build tray. */
-export const BUILD_ORDER: UnitKind[] = ['apartment', 'office', 'cafe', 'elevator', 'restaurant', 'garden', 'gym', 'stairs'];
+export const BUILD_ORDER: UnitKind[] = ['apartment', 'office', 'cafe', 'kiosk', 'elevator', 'restaurant', 'garden', 'gym', 'stairs'];
 
 export const RENT: Record<RentLevel, { income: number; mood: number; label: string }> = {
   low: { income: 0.8, mood: 8, label: 'Low' },
@@ -169,7 +206,6 @@ export const TUNING = {
 
   // Access
   accessBase: 6,
-  accessPerFloor: 0.5,
   accessPerCell: 1,
   accessMin: -8,
   accessStairs: { 2: -2, 3: -6 } as Record<number, number>,
@@ -177,13 +213,14 @@ export const TUNING = {
   /** From this floor up, rooms can only be built where the elevator reaches. */
   elevatorNeededFrom: 4,
 
-  // Elevator cars: each one serves this many rooms comfortably. Past that, everyone waits.
-  carCapacity: 14,
-  carMax: 3,
+  // Extra elevator cars. How many fit and how many rooms each serves is in ELEVATORS.
   carCost: 30_000,
   carUpkeep: 2_000,
   /** Access lost per room over capacity, on every elevator floor, up to this much. */
   longWaitMax: 5,
+
+  /** Earning rooms only start costing money to run once the tower has this many rooms. */
+  upkeepFromRooms: 24,
 
   // Stairs: a short cut for the rooms close to them, on their floor and the one below.
   stairsBonus: 3,

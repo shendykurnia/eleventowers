@@ -2,7 +2,7 @@
 // hints do not take input and nothing waits for them.
 
 import { TUNING } from '../sim/defs';
-import { elevatorTop, SHAFT_COL } from '../sim/grid';
+import { canPlace, elevatorTop, SHAFT_COL, spareCells } from '../sim/grid';
 import { factorValue, moodReport } from '../sim/mood';
 import { builtCount, towerOf, unitsOf } from '../sim/queries';
 import type { GameState, Unit, UnitKind } from '../sim/types';
@@ -80,6 +80,18 @@ export const HINTS: Record<string, HintDef> = {
   office: { id: 'office', text: 'New: Office. Busy by day, empty at night', anchor: 'build:office', ttl: 12, done: built('office') },
   speed: { id: 'speed', text: 'Waiting on rent? Speed up time', anchor: 'clock', ttl: 12, done: (c) => c.speedTouched },
   cafe: { id: 'cafe', text: 'New: Café. Office workers want lunch close by', anchor: 'build:cafe', ttl: 12, done: built('cafe') },
+  kiosk: {
+    id: 'kiosk',
+    text: 'One cell left over? A kiosk fits.',
+    anchor: 'build:kiosk',
+    ttl: 12,
+    done: built('kiosk'),
+    pulse: (c) => {
+      const units = unitsOf(c.state);
+      const spot = spareCells(units).find((s) => canPlace(units, 'kiosk', s.floor, s.col).ok);
+      return spot ? { ...spot, width: 1 } : null;
+    },
+  },
   elevator: {
     id: 'elevator',
     text: 'Stairs are tiring. Extend the elevator upward',
@@ -123,6 +135,15 @@ export const HINTS: Record<string, HintDef> = {
     done: (c) => towerOf(c.state).cars > 1 || unitsOf(c.state).some((u) => u.id === c.selectedId && u.kind === 'elevator'),
     pulse: () => ({ floor: 1, col: SHAFT_COL, width: 1 }),
   },
+  upkeep: { id: 'upkeep', text: 'A big tower needs a crew. Rooms now cost a little to run', anchor: 'line', ttl: 14, done: () => false },
+  express: {
+    id: 'express',
+    text: 'New: Express elevator. Bigger, faster cars',
+    anchor: 'line',
+    ttl: 16,
+    done: (c) => towerOf(c.state).lift > 0 || unitsOf(c.state).some((u) => u.id === c.selectedId && u.kind === 'elevator'),
+    pulse: () => ({ floor: 1, col: SHAFT_COL, width: 1 }),
+  },
   stairs: { id: 'stairs', text: 'Got a spare cell? Stairs cheer up the far rooms.', anchor: 'build:stairs', ttl: 12, done: built('stairs') },
   moodView: { id: 'moodView', text: "See the whole tower's mood at once", anchor: 'view:mood', ttl: 12, done: (c) => c.overlay === 'mood' },
   rentDial: {
@@ -146,8 +167,11 @@ export const STEP_HINTS: Record<string, string[]> = {
   restaurant: ['restaurant'],
   noise: ['cantSleep', 'noiseView'],
   garden: ['garden'],
+  kiosk: ['kiosk'],
   cars: ['cars'],
   stairs: ['stairs'],
+  upkeep: ['upkeep'],
+  express: ['express'],
   gym: ['gym'],
   moodView: ['moodView'],
   rentDial: ['rentDial'],

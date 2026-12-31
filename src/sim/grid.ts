@@ -123,6 +123,9 @@ export function canPlace(units: readonly Unit[], kind: UnitKind, floor: number, 
   for (let c = col; c < col + def.width; c++) {
     if (unitAt(others, floor, c)) return { ok: false, reason: 'Something is already there.' };
   }
+  if (kind === 'kiosk' && others.some((u) => u.kind === 'kiosk' && u.floor === floor && u.col > SHAFT_COL === col > SHAFT_COL)) {
+    return { ok: false, reason: 'One kiosk per side of a floor.' };
+  }
   const below = floorSpan(others, floor - 1);
   if (!below || col < below.left || col + def.width > below.right) {
     return { ok: false, reason: 'Needs a floor underneath to stand on.' };
@@ -151,13 +154,61 @@ export function unitLabel(units: readonly Unit[], unit: Unit): string {
   return `${unit.floor}${String.fromCharCode(65 + i)}`;
 }
 
-/** A sensible first place to put a unit: low floors first, window side before the middle. */
+/** The cells of one wing of a floor, from the window inwards. */
+function wingCols(right: boolean): number[] {
+  const cols: number[] = [];
+  if (right) for (let c = COLS - 1; c > SHAFT_COL; c--) cols.push(c);
+  else for (let c = 0; c < SHAFT_COL; c++) cols.push(c);
+  return cols;
+}
+
+/**
+ * Single cells left over beside a room, with a room or a wall on both sides: too small
+ * for anything but a one-cell unit. Lowest floor first.
+ */
+export function spareCells(units: readonly Unit[]): { floor: number; col: number }[] {
+  const found: { floor: number; col: number }[] = [];
+  const top = units.reduce((t, u) => Math.max(t, u.floor), LOBBY_FLOOR);
+  for (let floor = LOBBY_FLOOR + 1; floor <= top; floor++) {
+    for (const right of [false, true]) {
+      const cols = wingCols(right);
+      const taken = cols.map((c) => !!unitAt(units, floor, c));
+      if (!taken.some(Boolean)) continue;
+      cols.forEach((col, i) => {
+        if (!taken[i] && (i === 0 || taken[i - 1]) && (i === cols.length - 1 || taken[i + 1])) found.push({ floor, col });
+      });
+    }
+  }
+  return found;
+}
+
+/** A sensible first place to put a unit: low floors first, each wing filled from its window inwards. */
 export function suggestSpot(units: readonly Unit[], kind: UnitKind): { floor: number; col: number } | null {
   if (kind === 'elevator') {
     const floor = elevatorTop(units) + 1;
     return canPlace(units, kind, floor, SHAFT_COL).ok ? { floor, col: SHAFT_COL } : null;
   }
   const w = DEFS[kind].width;
+  if (w === 1) {
+    // One-cell units are for the cell nothing else fits.
+    const spare = spareCells(units).find((s) => canPlace(units, kind, s.floor, s.col).ok);
+    if (spare) return spare;
+  } else {
+    for (let floor = LOBBY_FLOOR + 1; floor <= MAX_FLOORS; floor++) {
+      // Next to what is already on the wing, so no hole is left between rooms.
+      const spots: { col: number; left: number }[] = [];
+      for (const right of [false, true]) {
+        const cols = wingCols(right);
+        const start = cols.findIndex((c) => !unitAt(units, floor, c));
+        if (start < 0 || start + w > cols.length) continue;
+        const col = right ? cols[start] - w + 1 : cols[start];
+        if (canPlace(units, kind, floor, col).ok) spots.push({ col, left: cols.length - start - w });
+      }
+      // A wing it fills exactly comes first, then the emptier wing.
+      spots.sort((a, b) => Number(b.left === 0) - Number(a.left === 0) || b.left - a.left);
+      if (spots.length) return { floor, col: spots[0].col };
+    }
+  }
   const cols = [0, COLS - w, SHAFT_COL - w, SHAFT_COL + 1, 1, COLS - w - 1, 2, COLS - w - 2, 3, COLS - w - 3];
   for (let floor = LOBBY_FLOOR + 1; floor <= MAX_FLOORS; floor++) {
     for (const col of cols) {

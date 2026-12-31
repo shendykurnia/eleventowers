@@ -9,7 +9,8 @@ export type UnitKind =
   | 'restaurant'
   | 'gym'
   | 'garden'
-  | 'stairs';
+  | 'stairs'
+  | 'kiosk';
 
 /** What a unit is for. Drives which rules apply to it. */
 export type UnitRole = 'fixed' | 'service' | 'home' | 'work' | 'business' | 'amenity';
@@ -98,6 +99,8 @@ export interface Tower {
   toppedOut: boolean;
   /** Elevator cars sharing the shaft. The first comes with it. */
   cars: number;
+  /** Which kind of elevator it has: an index into ELEVATORS. */
+  lift: number;
 }
 
 export type GameEvent =
@@ -106,6 +109,8 @@ export type GameEvent =
   | { type: 'notice'; unitId: number; name: string }
   | { type: 'unlock'; step: string; grant: number; byTrigger: boolean }
   | { type: 'dayEnd'; day: number; income: number; upkeep: number }
+  /** The first day that cost more than it earned. */
+  | { type: 'loss' }
   | { type: 'toppedOut' };
 
 export interface DaySummary {
@@ -132,6 +137,8 @@ export interface GameState {
   moveIns: number;
   today: { income: number; upkeep: number };
   lastDay: DaySummary | null;
+  /** The player has been told once what a losing day means. */
+  lossWarned?: boolean;
   /** Things that just happened, for the UI to show once. Not saved. */
   events: GameEvent[];
 }

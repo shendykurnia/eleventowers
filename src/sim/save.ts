@@ -22,8 +22,11 @@ export function loadGame(store: KeyValueStore): GameState | null {
     const data = JSON.parse(raw) as GameState;
     if (data.version !== SAVE_VERSION || !Array.isArray(data.towers) || data.towers.length === 0) return null;
     data.events = [];
-    // Saves from before extra elevator cars existed.
-    for (const tower of data.towers) tower.cars ??= 1;
+    // Saves from before extra elevator cars and elevator upgrades existed.
+    for (const tower of data.towers) {
+      tower.cars ??= 1;
+      tower.lift ??= 0;
+    }
     return data;
   } catch {
     return null;

@@ -18,6 +18,12 @@ interface Run {
   /** The most Access ever lost to elevator queues. */
   worstWaits: number;
   cashAtTop: number;
+  /** Cash ten days after topping out, or -1 if the run stopped sooner. */
+  cashTenDaysOn: number;
+  /** What day 14 earned and cost. */
+  day14: { income: number; upkeep: number } | null;
+  /** The day the elevator reached each kind, by index. */
+  liftDay: number[];
 }
 
 function noisyHomes(state: GameState): number {
@@ -28,7 +34,7 @@ function noisyHomes(state: GameState): number {
 /** Lets the bot play: one action at most every game hour, about the pace of watch mode. */
 function play(seed: number, days: number): Run {
   const state = createGame(seed);
-  const run: Run = { state, actions: [], refused: 0, minCash: Infinity, toppedDay: -1, worstNoise: 0, worstWaits: 0, cashAtTop: 0 };
+  const run: Run = { state, actions: [], refused: 0, minCash: Infinity, toppedDay: -1, worstNoise: 0, worstWaits: 0, cashAtTop: 0, cashTenDaysOn: -1, day14: null, liftDay: [1] };
   for (let hour = 0; hour < days * 24; hour++) {
     const action = chooseAction(state);
     if (action && action.type !== 'wait') {
@@ -44,13 +50,16 @@ function play(seed: number, days: number): Run {
       run.toppedDay = dayOf(state.minute);
       run.cashAtTop = state.cash;
     }
+    if (state.lastDay?.day === 14) run.day14 = state.lastDay;
+    if (run.toppedDay > 0 && run.cashTenDaysOn < 0 && dayOf(state.minute) >= run.toppedDay + 10) run.cashTenDaysOn = state.cash;
+    run.liftDay[state.towers[0].lift] ??= dayOf(state.minute);
   }
   return run;
 }
 
 describe('the bot', () => {
   const seeds = [1, 7, 99, 2024, 12345];
-  const runs = seeds.map((seed) => play(seed, 14));
+  const runs = seeds.map((seed) => play(seed, 18));
 
   it('plays a whole game through the normal rules', () => {
     for (const run of runs) {
@@ -58,7 +67,7 @@ describe('the bot', () => {
       expect(run.minCash).toBeGreaterThanOrEqual(0);
       // The balance target: a tower takes the bot about a week, not four days.
       expect(run.toppedDay).toBeGreaterThanOrEqual(6);
-      expect(run.toppedDay).toBeLessThanOrEqual(10);
+      expect(run.toppedDay).toBeLessThanOrEqual(9);
     }
   });
 
@@ -70,16 +79,32 @@ describe('the bot', () => {
     }
   });
 
-  it('does not pile up cash once the tower is full', () => {
+  it('pays running costs only once the tower is big, and they take about a quarter', () => {
     for (const run of runs) {
+      // Never in the first days, and never enough to make that day worse than the one before.
+      expect(dayOf(run.state.unlocked.upkeep)).toBeGreaterThanOrEqual(4);
+      const { income, upkeep } = run.day14!;
+      expect(income - upkeep).toBeGreaterThan(125_000);
+      expect(income - upkeep).toBeLessThan(155_000);
+      expect(upkeep / income).toBeGreaterThan(0.22);
+      expect(upkeep / income).toBeLessThan(0.33);
+    }
+  });
+
+  it('saves for a better elevator once the tower is full, so cash does not pile up', () => {
+    for (const run of runs) {
+      expect(run.liftDay[1]).toBeLessThanOrEqual(run.toppedDay + 3);
+      expect(run.liftDay[2]).toBeLessThanOrEqual(run.toppedDay + 6);
+      expect(run.cashTenDaysOn).toBeGreaterThan(0);
+      expect(run.cashTenDaysOn).toBeLessThan(1_200_000);
       const days = dayOf(run.state.minute) - run.toppedDay;
-      expect((run.state.cash - run.cashAtTop) / days).toBeLessThan(215_000);
+      expect((run.state.cash - run.cashAtTop) / days).toBeLessThan(150_000);
     }
   });
 
   it('tries every kind of room and unlocks everything', () => {
     for (const run of runs) {
-      for (const kind of ['apartment', 'office', 'cafe', 'restaurant', 'garden', 'gym'] as UnitKind[]) {
+      for (const kind of ['apartment', 'office', 'cafe', 'kiosk', 'restaurant', 'garden', 'gym'] as UnitKind[]) {
         expect(builtCount(run.state, kind)).toBeGreaterThan(0);
       }
       expect(Object.keys(run.state.unlocked)).toContain('rentDial');

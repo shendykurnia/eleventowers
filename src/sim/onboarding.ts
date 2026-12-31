@@ -1,14 +1,14 @@
 // Features arrive one at a time. Each step fires when its trigger is met, or after a
 // while if the player takes another route, so nobody gets stuck. Nothing here blocks play.
 
-import { dayOf } from './clock';
+import { dayOf, MIN_PER_DAY } from './clock';
 import { DEFS, TUNING as T } from './defs';
-import { elevatorTop } from './grid';
+import { canPlace, elevatorTop, spareCells } from './grid';
 import { elevatorLoad, factorValue, moodReport } from './mood';
-import { builtCount, occupiedCount, roomCount, tenantCount, towerOf, unitsOf, waitsFor } from './queries';
+import { builtCount, liftCapacity, liftOf, occupiedCount, rideFor, roomCount, tenantCount, towerOf, unitsOf } from './queries';
 import type { GameState, UnitKind } from './types';
 
-export type Feature = 'inspector' | 'speed' | 'previewFace' | 'previewTags' | 'noiseView' | 'moodView' | 'rentDial' | 'counter' | 'cars';
+export type Feature = 'inspector' | 'speed' | 'previewFace' | 'previewTags' | 'noiseView' | 'moodView' | 'rentDial' | 'counter' | 'cars' | 'upkeep' | 'express';
 
 export interface Step {
   id: string;
@@ -34,8 +34,8 @@ function hasNoisyHome(state: GameState): boolean {
 
 function hasPoorAccess(state: GameState): boolean {
   const units = unitsOf(state);
-  const waits = waitsFor(state);
-  return units.some((u) => u.tenant && factorValue(moodReport(units, u, waits), 'access') <= 0);
+  const ride = rideFor(state);
+  return units.some((u) => u.tenant && factorValue(moodReport(units, u, ride), 'access') <= 0);
 }
 
 export const STEPS: Step[] = [
@@ -73,8 +73,17 @@ export const STEPS: Step[] = [
     kinds: ['cafe'],
   },
   {
-    id: 'elevator',
+    // The moment a wing is left with one cell nothing fits, something that fits it.
+    id: 'kiosk',
     after: 'cafe',
+    fallbackHours: 8,
+    trigger: (s) => spareCells(unitsOf(s)).some((c) => canPlace(unitsOf(s), 'kiosk', c.floor, c.col).ok),
+    grant: 4_000,
+    kinds: ['kiosk'],
+  },
+  {
+    id: 'elevator',
+    after: 'kiosk',
     fallbackHours: PATIENCE,
     trigger: (s) => unitsOf(s).some((u) => u.floor >= 3 && u.kind !== 'elevator'),
     grant: 30_000,
@@ -93,7 +102,7 @@ export const STEPS: Step[] = [
     // Extra elevator cars arrive just before the first car fills up, and bring the queues with them.
     id: 'cars',
     after: 'restaurant',
-    trigger: (s) => elevatorLoad(unitsOf(s)) >= T.carCapacity - 2,
+    trigger: (s) => elevatorLoad(unitsOf(s)) >= liftCapacity(s) - 2,
     grant: 30_000,
     features: ['cars'],
   },
@@ -129,6 +138,23 @@ export const STEPS: Step[] = [
     fallbackHours: PATIENCE,
     trigger: (s) => (['apartment', 'office', 'cafe', 'restaurant', 'garden', 'gym'] as UnitKind[]).every((k) => builtCount(s, k) > 0),
     features: ['rentDial'],
+  },
+  {
+    // A big tower needs a crew. Until now only gardens and the elevator cost anything to run.
+    id: 'upkeep',
+    after: 'rentDial',
+    trigger: (s) => roomCount(s) >= T.upkeepFromRooms,
+    grant: 20_000,
+    features: ['upkeep'],
+  },
+  {
+    // Something big to save for: a better elevator, when the shaft is nearly full or the tower is done.
+    id: 'express',
+    after: 'upkeep',
+    trigger: (s) =>
+      (towerOf(s).cars >= liftOf(s).maxCars && elevatorLoad(unitsOf(s)) >= liftCapacity(s) - 2) ||
+      (s.unlocked.toppedOut !== undefined && s.minute - s.unlocked.toppedOut >= MIN_PER_DAY),
+    features: ['express'],
   },
   { id: 'toppedOut', trigger: (s) => towerOf(s).toppedOut, features: ['counter'] },
 ];

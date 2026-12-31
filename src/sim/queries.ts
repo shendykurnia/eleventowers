@@ -1,8 +1,8 @@
 // Read-only questions about the game state, shared by the rules, onboarding and UI.
 
 import { inWindow } from './clock';
-import { DEFS, RENT, TUNING as T } from './defs';
-import { longWaits } from './mood';
+import { DEFS, ELEVATORS, RENT, TUNING as T, type LiftDef } from './defs';
+import { longWaits, type Ride } from './mood';
 import type { GameState, Tower, Unit, UnitDef, UnitKind } from './types';
 
 export function towerOf(state: GameState): Tower {
@@ -22,7 +22,39 @@ export function findUnit(state: GameState, id: number | null): Unit | undefined 
  * zero until extra cars can be bought, so the player never meets a problem before its fix.
  */
 export function waitsFor(state: GameState, units: readonly Unit[] = unitsOf(state)): number {
-  return 'cars' in state.unlocked ? longWaits(units, towerOf(state).cars) : 0;
+  return 'cars' in state.unlocked ? longWaits(units, towerOf(state).cars, liftOf(state).perCar) : 0;
+}
+
+/** The kind of elevator the tower has. */
+export function liftOf(state: GameState): LiftDef {
+  return ELEVATORS[towerOf(state).lift] ?? ELEVATORS[0];
+}
+
+/** What the elevator is doing to Access right now, or in an imagined layout. */
+export function rideFor(state: GameState, units: readonly Unit[] = unitsOf(state)): Ride {
+  return { waits: waitsFor(state, units), perFloor: liftOf(state).perFloor };
+}
+
+/** Rooms the cars in the shaft can serve without queues. */
+export function liftCapacity(state: GameState): number {
+  return liftOf(state).perCar * towerOf(state).cars;
+}
+
+/** Do earning rooms cost money to run yet? Small towers never pay. */
+export function upkeepOn(state: GameState): boolean {
+  return 'upkeep' in state.unlocked;
+}
+
+/**
+ * What a unit costs to run for a day. Rooms that earn only cost once the tower is big, and
+ * an empty home or office costs nothing, so a room in use never costs more than it brings in.
+ */
+export function runningCost(u: Unit, charged: boolean): number {
+  const def = DEFS[u.kind];
+  if (u.floor <= 1 || def.upkeep === 0) return 0;
+  if (def.income === 0) return def.upkeep;
+  if (!charged) return 0;
+  return needsTenant(u.kind) && !u.tenant ? 0 : def.upkeep;
 }
 
 export function needsTenant(kind: UnitKind): boolean {

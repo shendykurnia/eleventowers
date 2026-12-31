@@ -84,6 +84,8 @@ interface Car {
 
 export class Crowd {
   private cars: Car[] = [{ y: 1, target: null, dwell: 0 }];
+  /** Better elevators run faster. */
+  private liftSpeed = 1;
   private people: Person[] = [];
   private lastMinute = -1;
   private spawnClock = 0;
@@ -98,8 +100,9 @@ export class Crowd {
    * Moves everyone along. `seconds` is real time already scaled by the game speed,
    * so people freeze when the game is paused.
    */
-  update(seconds: number, units: readonly Unit[], minute: number, carCount = 1): void {
+  update(seconds: number, units: readonly Unit[], minute: number, carCount = 1, liftSpeed = 1): void {
     this.units = units;
+    this.liftSpeed = liftSpeed;
     this.liftTop = elevatorTop(units);
     this.fitCars(Math.max(1, carCount));
 
@@ -175,7 +178,7 @@ export class Crowd {
       if (u.kind === 'apartment' && u.tenant) {
         if (inHours(hour, 6, 10) && chance(0.4)) this.leave(u);
         else if (inHours(hour, 16, 22) && chance(0.4)) this.comeHome(u);
-        else if (inHours(hour, 10, 22) && chance(0.12)) this.errand(u, ['cafe', 'restaurant', 'gym', 'garden'], hour);
+        else if (inHours(hour, 10, 22) && chance(0.12)) this.errand(u, ['cafe', 'restaurant', 'gym', 'garden', 'kiosk'], hour);
       } else if (u.kind === 'office' && u.tenant) {
         if (inHours(hour, 7, 10) && chance(0.8)) this.comeHome(u);
         else if (inHours(hour, 12, 14) && chance(0.7)) this.errand(u, ['cafe', 'restaurant'], hour);
@@ -410,7 +413,7 @@ export class Crowd {
       }
       if (car.target === null) return;
     }
-    const dist = LIFT * seconds;
+    const dist = LIFT * this.liftSpeed * seconds;
     if (Math.abs(car.target - car.y) > dist) {
       car.y += Math.sign(car.target - car.y) * dist;
       return;

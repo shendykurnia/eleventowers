@@ -2,12 +2,12 @@
 // It shows only what has been unlocked so far, so the first screen stays almost empty.
 
 import { clockText, dayOf } from '../sim/clock';
-import { BUILD_ORDER, DEFS, RENT, TUNING } from '../sim/defs';
+import { BUILD_ORDER, DEFS, ELEVATORS, RENT, TUNING } from '../sim/defs';
 import { carRefund, moveCost, refundFor } from '../sim/game';
 import { canRemove, unitLabel } from '../sim/grid';
 import { elevatorLoad, faceOf, type Face } from '../sim/mood';
 import { hasFeature, kindUnlocked } from '../sim/onboarding';
-import { builtCount, dailyIncome, needsTenant, towerOf, unitsOf, waitsFor } from '../sim/queries';
+import { builtCount, dailyIncome, liftCapacity, liftOf, needsTenant, runningCost, towerOf, unitsOf, upkeepOn, waitsFor } from '../sim/queries';
 import type { GameState, MoodReport, PlaceCheck, RentLevel, Unit, UnitKind } from '../sim/types';
 import { UNIT_COLOR, type Insets, type Overlay } from '../render/towerView';
 import { esc, hex, money, short, signed } from './format';
@@ -27,6 +27,8 @@ export interface UiModel {
   selectedReport: MoodReport | null;
   undo: boolean;
   confirmDemolish: boolean;
+  /** An elevator upgrade was just bought and can still be taken back. */
+  undoLift: boolean;
   menuOpen: boolean;
   confirmReset: boolean;
   musicOn: boolean;
@@ -241,7 +243,7 @@ export class Ui {
     const face = mood === null ? null : faceOf(mood);
     const title =
       u.kind === 'elevator'
-        ? `Elevator, floor ${u.floor}`
+        ? `${hasFeature(s, 'express') ? `${liftOf(s).name} elevator` : 'Elevator'}, floor ${u.floor}`
         : u.kind === 'stairs'
           ? `Stairs, floor ${u.floor - 1} to ${u.floor}`
           : `${def.name} ${unitLabel(units, u)}`;
@@ -272,7 +274,9 @@ export class Ui {
     if (def.income > 0) {
       const earning = dailyIncome(u);
       parts.push(`<div class="earn">${earning > 0 ? `Earning <b>${money(earning)}</b> a day` : 'Earning nothing while empty'}</div>`);
-    } else if (def.upkeep > 0) {
+      const cost = runningCost(u, upkeepOn(s));
+      if (cost > 0) parts.push(`<div class="earn">Costs <b>${money(cost)}</b> a day to run</div>`);
+    } else if (runningCost(u, true) > 0) {
       parts.push(`<div class="earn">Costs <b>${money(def.upkeep)}</b> a day to run</div>`);
     }
 
@@ -280,13 +284,26 @@ export class Ui {
       // How busy the shaft is, and the one thing that fixes it.
       const cars = towerOf(s).cars;
       const waits = waitsFor(s);
-      parts.push(`<div class="earn">Serving <b>${elevatorLoad(units)}</b> rooms · comfortable up to <b>${TUNING.carCapacity * cars}</b></div>`);
+      parts.push(`<div class="earn">Serving <b>${elevatorLoad(units)}</b> rooms · comfortable up to <b>${liftCapacity(s)}</b></div>`);
       if (waits > 0) parts.push(`<div class="warn">Long waits: ${signed(-waits)} Access on elevator floors</div>`);
-      const full = cars >= TUNING.carMax;
+      const full = cars >= liftOf(s).maxCars;
       const add = `<button class="btn" data-act="addCar" ${full || s.cash < TUNING.carCost ? 'disabled' : ''}>${full ? 'Shaft is full' : `Add a car · ${short(TUNING.carCost)}`}</button>`;
       const remove = cars > 1 ? `<button class="btn" data-act="removeCar">Remove a car · +${short(carRefund())}</button>` : '';
       parts.push(`<div class="rentRow"><span class="muted">${cars} ${cars === 1 ? 'car' : 'cars'}</span><div class="carBtns">${add}${remove}</div></div>`);
       if (cars > 1) parts.push(`<div class="muted small">Extra cars cost ${money(TUNING.carUpkeep)} a day each</div>`);
+    }
+
+    if (u.kind === 'elevator' && hasFeature(s, 'express')) {
+      // The next kind of elevator up: something big to save for.
+      const next = ELEVATORS[towerOf(s).lift + 1];
+      if (m.undoLift) {
+        parts.push(`<div class="sheetBtns"><button class="btn undo" data-act="undoLift">Undo · +${short(liftOf(s).price)}</button></div>`);
+      } else if (next) {
+        parts.push(`<div class="sheetBtns"><button class="btn" data-act="upgradeLift" ${s.cash < next.price ? 'disabled' : ''}>Upgrade to ${next.name} · ${short(next.price)}</button></div>`);
+        parts.push(`<div class="muted small">${esc(next.pitch)}</div>`);
+      } else {
+        parts.push('<div class="muted small">The best elevator there is</div>');
+      }
     }
 
     if (needsTenant(u.kind) && hasFeature(s, 'rentDial')) {

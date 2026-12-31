@@ -1,11 +1,11 @@
 import { describe, expect, it } from 'vitest';
 import { MIN_PER_DAY } from '../src/sim/clock';
-import { TUNING } from '../src/sim/defs';
-import { addCar, advance, canMove, createGame, demolish, move, place, removeCar } from '../src/sim/game';
-import { canPlace, canRemove, SHAFT_COL, suggestSpot } from '../src/sim/grid';
+import { DEFS, ELEVATORS, RENT, TUNING } from '../src/sim/defs';
+import { addCar, advance, canMove, createGame, demolish, move, place, removeCar, undoLift, upgradeLift } from '../src/sim/game';
+import { canPlace, canRemove, SHAFT_COL, spareCells, suggestSpot } from '../src/sim/grid';
 import { elevatorLoad, factorValue, longWaits, moodReport } from '../src/sim/mood';
 import { hasFeature, isUnlocked, kindUnlocked } from '../src/sim/onboarding';
-import { unitsOf, waitsFor } from '../src/sim/queries';
+import { liftCapacity, runningCost, unitsOf, waitsFor } from '../src/sim/queries';
 import { loadGame, saveGame, type KeyValueStore } from '../src/sim/save';
 import type { GameState, RentLevel, Unit, UnitKind } from '../src/sim/types';
 
@@ -299,6 +299,58 @@ describe('what holds a floor up', () => {
   });
 });
 
+describe('leftover cells', () => {
+  it('suggests spots that fill each wing from its window, leaving no hole between rooms', () => {
+    const state = createGame();
+    const spots: string[] = [];
+    for (let i = 0; i < 4; i++) {
+      const spot = suggestSpot(unitsOf(state), 'apartment')!;
+      spots.push(`${spot.floor}:${spot.col}`);
+      add(state, 'apartment', spot.floor, spot.col);
+    }
+    // Left window, right window, then next to each: the spare cell ends up by the elevator.
+    expect(spots).toEqual(['2:0', '2:9', '2:2', '2:7']);
+    expect(spareCells(unitsOf(state))).toEqual([
+      { floor: 2, col: 4 },
+      { floor: 2, col: 6 },
+    ]);
+    // An office fills what two homes cannot: it goes where it leaves nothing over.
+    const next = createGame();
+    add(next, 'apartment', 2, 0);
+    expect(suggestSpot(unitsOf(next), 'office')).toEqual({ floor: 2, col: 2 });
+  });
+
+  it('a kiosk fits the spare cell, one to a side of a floor, and earns the same whatever the mood', () => {
+    const build = (kiosks: boolean) => {
+      const state = createGame();
+      add(state, 'apartment', 2, 0, { tenant: true });
+      add(state, 'apartment', 2, 2, { tenant: true });
+      if (kiosks) {
+        expect(suggestSpot(unitsOf(state), 'kiosk')).toEqual({ floor: 2, col: 4 });
+        const kiosk = add(state, 'kiosk', 2, 4);
+        expect(canPlace(unitsOf(state), 'kiosk', 2, 6).ok).toBe(true);
+        add(state, 'kiosk', 2, 6);
+        expect(canPlace(unitsOf(state), 'kiosk', 2, 8).reason).toBe('One kiosk per side of a floor.');
+        expect(moodReport(unitsOf(state), kiosk)).toBeNull();
+      }
+      advance(state, 60);
+      return state.cash;
+    };
+    expect(build(true) - build(false)).toBeCloseTo((2 * 500) / 24, 5);
+  });
+
+  it('the kiosk is offered once a wing has a cell nothing else fits', () => {
+    const state = createGame();
+    for (const step of ['firstHome', 'inspector', 'office', 'cafe']) state.unlocked[step] = state.minute - 130;
+    add(state, 'apartment', 2, 0);
+    advance(state, 60);
+    expect(kindUnlocked(state, 'kiosk')).toBe(false);
+    add(state, 'apartment', 2, 2);
+    advance(state, 60);
+    expect(kindUnlocked(state, 'kiosk')).toBe(true);
+  });
+});
+
 describe('stairs', () => {
   const access = (state: GameState, unit: Unit) => factorValue(moodReport(unitsOf(state), unit), 'access');
 
@@ -344,7 +396,7 @@ describe('elevator cars', () => {
     expect(longWaits(units, 1)).toBe(2);
     expect(longWaits(units, 2)).toBe(0);
     const home = units.find((u) => u.kind === 'apartment')!;
-    expect(factorValue(moodReport(units, home, 2), 'access')).toBe(factorValue(moodReport(units, home), 'access') - 2);
+    expect(factorValue(moodReport(units, home, { waits: 2, perFloor: 0.5 }), 'access')).toBe(factorValue(moodReport(units, home), 'access') - 2);
     expect(longWaits([...units, ...Array.from({ length: 20 }, () => home)], 1)).toBe(TUNING.longWaitMax);
   });
 
@@ -356,18 +408,44 @@ describe('elevator cars', () => {
     expect(waitsFor(state)).toBe(2);
   });
 
-  it('a second car costs cash and upkeep and ends the queues; the shaft holds three', () => {
+  it('a second car costs cash and ends the queues; a standard elevator holds two', () => {
     const state = busy(16);
     state.unlocked.cars = state.minute;
     expect(addCar(state).ok).toBe(true);
     expect(state.cash).toBe(100_000 - TUNING.carCost);
     expect(waitsFor(state)).toBe(0);
+    expect(addCar(state).reason).toBe('This elevator holds 2 cars.');
+    expect(state.towers[0].cars).toBe(ELEVATORS[0].maxCars);
+    expect(removeCar(state).refund).toBe(TUNING.carCost * TUNING.demolishRefund);
+    expect(removeCar(state).ok).toBe(false);
+  });
+
+  it('an express elevator carries more per car, holds a third, and makes height cost less', () => {
+    const state = busy(16);
+    state.unlocked.cars = state.minute;
+    state.cash = 400_000;
+    expect(upgradeLift(state).ok).toBe(false);
+    state.unlocked.express = state.minute;
+    const home = unitsOf(state).find((u) => u.kind === 'apartment' && u.floor === 5)!;
+    const access = () => factorValue(moodReport(unitsOf(state), home, { waits: waitsFor(state), perFloor: ELEVATORS[state.towers[0].lift].perFloor }), 'access');
+    const before = access();
+    expect(waitsFor(state)).toBe(2);
+    expect(upgradeLift(state).ok).toBe(true);
+    expect(state.cash).toBe(400_000 - ELEVATORS[1].price);
+    expect(liftCapacity(state)).toBe(20);
+    expect(waitsFor(state)).toBe(0);
+    // No more queue (+2), and four floors up now costs 1 instead of 2.
+    expect(access()).toBe(before + 3);
+    // Taking it straight back returns the full price.
+    expect(undoLift(state).refund).toBe(ELEVATORS[1].price);
+    expect(state.cash).toBe(400_000);
+    expect(upgradeLift(state).ok).toBe(true);
+    expect(addCar(state).ok).toBe(true);
     expect(addCar(state).ok).toBe(true);
     expect(addCar(state).ok).toBe(false);
-    expect(state.towers[0].cars).toBe(TUNING.carMax);
-    expect(removeCar(state).refund).toBe(TUNING.carCost * TUNING.demolishRefund);
-    expect(removeCar(state).ok).toBe(true);
-    expect(removeCar(state).ok).toBe(false);
+    state.cash = ELEVATORS[2].price;
+    expect(upgradeLift(state).ok).toBe(true);
+    expect(upgradeLift(state).reason).toBe('The best elevator there is.');
   });
 
   it('extra cars cost money every hour', () => {
@@ -378,6 +456,48 @@ describe('elevator cars', () => {
       return state.cash;
     };
     expect(run(1) - run(3)).toBeCloseTo((2 * TUNING.carUpkeep) / 24, 5);
+  });
+});
+
+describe('running costs', () => {
+  it('a room in use never costs more than it earns, even at its worst', () => {
+    for (const def of Object.values(DEFS)) {
+      if (def.income === 0) continue;
+      expect(def.upkeep, def.name).toBeLessThanOrEqual(def.income * TUNING.incomeMin * RENT.low.income);
+    }
+  });
+
+  it('small towers pay nothing; big ones pay for rooms in use only', () => {
+    const state = createGame();
+    const full = add(state, 'apartment', 2, 0, { tenant: true });
+    const empty = add(state, 'apartment', 2, 2);
+    const garden = add(state, 'garden', 2, 6);
+    expect(runningCost(full, false)).toBe(0);
+    expect(runningCost(garden, false)).toBe(DEFS.garden.upkeep);
+    expect(runningCost(full, true)).toBe(DEFS.apartment.upkeep);
+    expect(runningCost(empty, true)).toBe(0);
+
+    const cost = (charged: boolean) => {
+      const s = createGame();
+      add(s, 'apartment', 2, 0, { tenant: true });
+      if (charged) s.unlocked.upkeep = s.minute;
+      advance(s, 60);
+      return s.cash;
+    };
+    expect(cost(false) - cost(true)).toBeCloseTo(DEFS.apartment.upkeep / 24, 5);
+  });
+
+  it('start once the tower has two dozen rooms, with a grant to soften it', () => {
+    const state = createGame();
+    for (const step of ['firstHome', 'inspector', 'office', 'cafe', 'kiosk', 'elevator', 'restaurant', 'noise', 'garden', 'gym', 'rentDial']) state.unlocked[step] = state.minute - 600;
+    for (let f = 2; f <= 7; f++) {
+      add(state, 'elevator', f, SHAFT_COL);
+      for (const col of [0, 2, 7, 9]) add(state, 'apartment', f, col, { tenant: true, mood: 60 });
+    }
+    const before = state.cash;
+    advance(state, 60);
+    expect(hasFeature(state, 'upkeep')).toBe(true);
+    expect(state.cash).toBeGreaterThan(before + 19_000);
   });
 });
 
