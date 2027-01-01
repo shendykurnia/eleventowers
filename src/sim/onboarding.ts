@@ -8,7 +8,7 @@ import { elevatorLoad, factorValue, moodReport } from './mood';
 import { builtCount, liftCapacity, liftOf, occupiedCount, rideFor, roomCount, tenantCount, towerOf, unitsOf } from './queries';
 import type { GameState, UnitKind } from './types';
 
-export type Feature = 'inspector' | 'speed' | 'previewFace' | 'previewTags' | 'noiseView' | 'moodView' | 'rentDial' | 'counter' | 'cars' | 'upkeep' | 'express' | 'grandLobby';
+export type Feature = 'inspector' | 'speed' | 'previewFace' | 'previewTags' | 'noiseView' | 'moodView' | 'rentDial' | 'counter' | 'cars' | 'upkeep' | 'express' | 'grandLobby' | 'vacancy' | 'lateRent' | 'outgrown';
 
 export interface Step {
   id: string;
@@ -24,20 +24,30 @@ export interface Step {
 
 /** About two real minutes at 1x. */
 const PATIENCE = 16;
-/** The first two follow straight on from what the player did. */
-const AT_ONCE = ['firstFloor', 'firstHome'];
+/** The first ones follow straight on from what the player did. */
+const AT_ONCE = ['firstFloor', 'firstHome', 'speed'];
 /** Chained steps keep at least this many game minutes apart, so unlocks never arrive in a burst. */
 const MIN_GAP = 120;
 
 function hasNoisyHome(state: GameState): boolean {
   const units = unitsOf(state);
-  return units.some((u) => u.kind === 'apartment' && factorValue(moodReport(units, u), 'quiet') <= -T.noisyAt);
+  return units.some((u) => DEFS[u.kind].role === 'home' && factorValue(moodReport(units, u), 'quiet') <= -T.noisyAt);
 }
 
 function hasPoorAccess(state: GameState): boolean {
   const units = unitsOf(state);
   const ride = rideFor(state);
   return units.some((u) => u.tenant && factorValue(moodReport(units, u, ride), 'access') <= 0);
+}
+
+/** At least this many days since anything at all was introduced. */
+function quiet(state: GameState, days: number): boolean {
+  return state.minute - Math.max(...Object.values(state.unlocked)) >= days * MIN_PER_DAY;
+}
+
+/** One more kind of room, a while after the last new thing. */
+function lateRoom(kind: UnitKind, after: string, days = 1.5): Step {
+  return { id: kind, after, trigger: (s) => quiet(s, days), kinds: [kind] };
 }
 
 export const STEPS: Step[] = [
@@ -60,13 +70,8 @@ export const STEPS: Step[] = [
     kinds: ['office'],
     features: ['previewFace'],
   },
-  {
-    id: 'speed',
-    after: 'firstHome',
-    fallbackHours: 24,
-    trigger: (s) => s.lowCashSince !== null && s.minute - s.lowCashSince >= 120,
-    features: ['speed'],
-  },
+  // With the first home comes the first wait for rent.
+  { id: 'speed', after: 'firstHome', trigger: () => true, features: ['speed'] },
   {
     id: 'cafe',
     after: 'office',
@@ -178,11 +183,36 @@ export const STEPS: Step[] = [
     trigger: (s) => {
       const album = s.minute - s.unlocked.album;
       const express = s.unlocked.express === undefined ? Infinity : s.minute - s.unlocked.express;
+      if (!quiet(s, 0.5)) return false;
       if (album >= 7 * MIN_PER_DAY) return express >= MIN_PER_DAY;
       return album >= 4 * MIN_PER_DAY && express >= 2 * MIN_PER_DAY && s.cash >= T.grandLobbyCost;
     },
     features: ['grandLobby'],
   },
+  {
+    // From now on somebody leaving matters: the room stays empty for days, and a shop can shut.
+    // Both come from where things stand, so both can be put right.
+    id: 'closing',
+    after: 'upkeep',
+    trigger: (s) => s.minute - s.unlocked.upkeep >= MIN_PER_DAY,
+    features: ['vacancy'],
+  },
+  {
+    // The first of the late rooms. Someone who never tops out gets them too, a week later.
+    id: 'daycare',
+    after: 'closing',
+    trigger: (s) => quiet(s, 1) && ('album' in s.unlocked || s.minute - s.unlocked.closing >= 6 * MIN_PER_DAY),
+    kinds: ['daycare'],
+  },
+  { id: 'lateRent', after: 'daycare', trigger: (s) => quiet(s, 1), features: ['lateRent'] },
+  lateRoom('flowers', 'lateRent'),
+  lateRoom('hotel', 'flowers'),
+  { id: 'outgrown', after: 'hotel', trigger: (s) => quiet(s, 1), features: ['outgrown'] },
+  lateRoom('karaoke', 'outgrown'),
+  lateRoom('bookshop', 'karaoke'),
+  lateRoom('grocery', 'bookshop'),
+  lateRoom('penthouse', 'grocery'),
+  lateRoom('family', 'penthouse'),
 ];
 
 export function isUnlocked(state: GameState, stepId: string): boolean {

@@ -84,8 +84,9 @@ describe('the bot', () => {
       // Never in the first days, and never enough to make that day worse than the one before.
       expect(dayOf(run.state.unlocked.upkeep)).toBeGreaterThanOrEqual(4);
       const { income, upkeep } = run.day14!;
-      expect(income - upkeep).toBeGreaterThan(125_000);
-      expect(income - upkeep).toBeLessThan(155_000);
+      // A daycare and flower shops have joined by then.
+      expect(income - upkeep).toBeGreaterThan(135_000);
+      expect(income - upkeep).toBeLessThan(180_000);
       expect(upkeep / income).toBeGreaterThan(0.22);
       expect(upkeep / income).toBeLessThan(0.33);
     }

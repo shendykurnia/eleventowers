@@ -2,12 +2,14 @@
 // It shows only what has been unlocked so far, so the first screen stays almost empty.
 
 import { clockText, dayOf } from '../sim/clock';
-import { BUILD_ORDER, DEFS, ELEVATORS, RENT, TUNING } from '../sim/defs';
-import { carRefund, moveCost, refundFor } from '../sim/game';
+import { BUILD_ORDER, DEFS, ELEVATORS, RENT, TRAY_TABS, TUNING, type TrayTab } from '../sim/defs';
+import { canSetRent, carRefund, moveCost, refundFor } from '../sim/game';
 import { canRemove, unitLabel } from '../sim/grid';
 import { elevatorLoad, faceOf, type Face } from '../sim/mood';
 import { hasFeature, kindUnlocked } from '../sim/onboarding';
-import { builtCount, dailyIncome, isGrand, liftCapacity, liftOf, needsTenant, runningCost, towerOf, unitsOf, upkeepOn, waitsFor } from '../sim/queries';
+import {
+  adCost, builtCount, canAdvertise, dailyIncome, fullIncome, isGrand, liftCapacity, liftOf, needsTenant, roomsInTrouble, runningCost, shopHopeless, towerOf, unitsOf, unwanted, upkeepOn, usualGuests, waitLeft, waitsFor,
+} from '../sim/queries';
 import type { GameState, MoodReport, PlaceCheck, RentLevel, Unit, UnitKind } from '../sim/types';
 import { UNIT_COLOR, type Insets, type Overlay } from '../render/towerView';
 import { esc, hex, money, short, signed } from './format';
@@ -36,7 +38,9 @@ export interface UiModel {
   sfxOn: boolean;
   /** The camera has been zoomed or moved, so offer the way back. */
   zoomed: boolean;
-  /** Whether the speed buttons show. While watching, this follows the player's own game. */
+  /** Which group of cards the tray shows, once there are enough to need groups. */
+  tab: TrayTab;
+  /** Whether the speed buttons show. Always while watching; otherwise from the first home on. */
   speedShown: boolean;
   /** What the menu calls the lobby sheet: whatever there is to see in it. Empty while there is nothing. */
   lobbyName: string;
@@ -45,6 +49,9 @@ export interface UiModel {
   /** Set while a bot is playing a game of its own for the player to watch. */
   watch: { say: string; done: boolean } | null;
 }
+
+/** More cards than this and the tray sorts them into groups. */
+const TRAY_FULL = 11;
 
 export type Act = (name: string, arg: string) => void;
 
@@ -86,6 +93,7 @@ export class Ui {
   private hintDef: HintDef | null = null;
   private model: UiModel | null = null;
   private lastBottom = 110;
+  private lastTab: TrayTab | null = null;
 
   constructor(parent: HTMLElement, act: Act) {
     this.root = make('div', 'ui', parent);
@@ -114,7 +122,12 @@ export class Ui {
   render(m: UiModel): void {
     this.model = m;
     this.set(this.top, this.topHtml(m));
+    // Redrawing the tray must not send it back to its start.
+    const was = this.bottom.querySelector('.tray')?.scrollLeft ?? 0;
     this.set(this.bottom, this.bottomHtml(m));
+    const tray = this.bottom.querySelector('.tray');
+    if (tray && this.lastTab === m.tab) tray.scrollLeft = was;
+    this.lastTab = m.tab;
     const closeBtn = `<button class="chip icon" data-act="close" aria-label="Close">${CLOSE}</button>`;
     const sheet = m.mode !== 'idle' || m.watch ? '' : m.wall ? lobbySheet(m.wall, closeBtn, this.lobbyHtml(m.state)) : m.selected ? this.sheetHtml(m, m.selected) : '';
     this.set(this.sheet, sheet);
@@ -154,6 +167,10 @@ export class Ui {
       parts.push(`<div class="seg" id="speed">${buttons}</div>`);
     }
     parts.push('<span class="grow"></span><span class="break"></span><span class="grow two"></span>');
+    const alerts = m.watch ? 0 : roomsInTrouble(s).length;
+    if (alerts > 0 && hasFeature(s, 'inspector')) {
+      parts.push(`<button class="chip alert" id="alert" data-act="alert" aria-label="${alerts} ${alerts === 1 ? 'room needs' : 'rooms need'} you. Go there"><b>!</b><b>${alerts}</b></button>`);
+    }
     if (hasFeature(s, 'counter')) parts.push('<div class="chip counter" title="Towers topped out"><b>1/11</b></div>');
     const views: string[] = [];
     for (const v of ['noise', 'mood'] as const) {
@@ -218,13 +235,25 @@ export class Ui {
       );
     }
     if (m.mode !== 'move' || m.watch) {
-      const cards = (['floor', ...BUILD_ORDER] as UnitKind[]).filter((k) => kindUnlocked(s, k))
+      const all = (['floor', ...BUILD_ORDER] as UnitKind[]).filter((k) => kindUnlocked(s, k));
+      // A handful of cards needs no sorting. Groups come with the rooms that would not fit any more.
+      const grouped = all.length > TRAY_FULL;
+      const fresh = (k: UnitKind) => k !== 'apartment' && builtCount(s, k) === 0;
+      const tab = TRAY_TABS.find((t) => t.id === m.tab)!;
+      if (grouped) {
+        const tabs = TRAY_TABS.map((t) => {
+          const isNew = t.id !== m.tab && t.kinds.some((k) => all.includes(k) && fresh(k));
+          return `<button id="tab-${t.id}" data-act="tab" data-arg="${t.id}" class="${t.id === m.tab ? 'on' : ''}${isNew ? ' fresh' : ''}" aria-pressed="${t.id === m.tab}">${t.label}</button>`;
+        }).join('');
+        parts.push(`<div class="seg tabs">${tabs}</div>`);
+      }
+      const cards = all.filter((k) => !grouped || k === 'floor' || tab.kinds.includes(k))
         .map((k) => {
           const def = DEFS[k];
           const cls = ['card'];
           if (m.mode === 'build' && m.kind === k) cls.push('sel');
           if (s.cash < def.cost) cls.push('poor');
-          if (k !== 'apartment' && builtCount(s, k) === 0) cls.push('fresh');
+          if (fresh(k)) cls.push('fresh');
           return (
             `<button class="${cls.join(' ')}" id="card-${k}" data-act="pick" data-arg="${k}" aria-pressed="${m.kind === k && m.mode === 'build'}">` +
             `<span class="sw" style="width:${10 + Math.min(4, def.width) * 9}px;background:${hex(UNIT_COLOR[k])}"></span>` +
@@ -270,10 +299,19 @@ export class Ui {
           : `${def.name} ${unitLabel(units, u)}`;
     let sub = def.likes;
     if (needsTenant(u.kind)) {
+      const wait = Math.ceil(waitLeft(s, u) / 1440);
       if (u.tenant) sub = `${u.tenant.name} · here since day ${u.tenant.sinceDay}`;
+      else if (unwanted(u)) sub = 'Empty. Hardly anyone wants this spot.';
+      else if (u.advert) sub = 'Empty. Someone saw the ad and is on the way.';
+      else if (wait > 0) sub = `Empty. Nobody new for ${wait} ${wait === 1 ? 'day' : 'days'}.`;
       else if (mood! >= 60) sub = 'Empty. Someone will take it soon.';
       else if (mood! >= 40) sub = 'Empty. It may take a while to fill.';
       else sub = 'Empty. Hardly anyone wants this spot.';
+    } else if (u.closed) {
+      const wait = Math.ceil(waitLeft(s, u) / 1440);
+      if (shopHopeless(u)) sub = 'Shut. Nobody would take it over like this.';
+      else if (u.advert) sub = 'Shut. Someone saw the ad and is on the way.';
+      else sub = wait > 0 ? `Shut. Someone new in ${wait} ${wait === 1 ? 'day' : 'days'}.` : 'Shut. Opening again soon.';
     }
     parts.push(
       `<div class="sheetHead">${face ? faceSvg(face, 34) : `<span class="sw big" style="background:${hex(UNIT_COLOR[u.kind])}"></span>`}` +
@@ -282,9 +320,13 @@ export class Ui {
     );
 
     if (report && face && mood !== null) {
-      const word = vacant ? `Would be ${feeling(u.kind, face)}` : capital(feeling(u.kind, face));
+      const word = vacant || u.closed ? `Would be ${feeling(u.kind, face)}` : capital(feeling(u.kind, face));
       parts.push(`<div class="moodLine ${face}"><b>${word}</b>${showNumbers ? `<span>${mood} of 100</span>` : ''}</div>`);
-      if (u.noticeDays > 0) parts.push(`<div class="warn">Leaving in ${u.noticeDays} ${u.noticeDays === 1 ? 'day' : 'days'} unless things improve.</div>`);
+      if (u.noticeDays > 0) {
+        const verb = DEFS[u.kind].role === 'business' ? 'Closing' : 'Leaving';
+        parts.push(`<div class="warn">${verb} in ${u.noticeDays} ${u.noticeDays === 1 ? 'day' : 'days'} unless things improve.</div>`);
+      }
+      parts.push(this.troubleHtml(s, u));
       const rows = report.factors
         .filter((f) => f.value !== 0)
         .map((f) => `<li><span class="fl">${esc(f.label)}</span><span class="fd">${esc(f.detail)}</span><b class="${f.value > 0 ? 'good' : 'bad'}">${signed(f.value)}</b></li>`)
@@ -292,9 +334,10 @@ export class Ui {
       parts.push(rows ? `<ul class="factors">${rows}</ul>` : '<div class="muted small">Nothing here is helping or hurting yet.</div>');
     }
 
+    if (u.kind === 'hotel' && !u.closed) parts.push(`<div class="earn"><b>${u.guests ?? usualGuests(u.mood)}</b> of ${TUNING.hotelRooms} rooms taken tonight</div>`);
     if (def.income > 0) {
       const earning = dailyIncome(u);
-      parts.push(`<div class="earn">${earning > 0 ? `Earning <b>${money(earning)}</b> a day` : 'Earning nothing while empty'}</div>`);
+      parts.push(`<div class="earn">${earning > 0 ? `Earning <b>${money(earning)}</b> a day` : u.closed ? 'Earning nothing while shut' : u.trouble ? 'Earning nothing until they can pay' : 'Earning nothing while empty'}</div>`);
       const cost = runningCost(u, upkeepOn(s));
       if (cost > 0) parts.push(`<div class="earn">Costs <b>${money(cost)}</b> a day to run</div>`);
     } else if (runningCost(u, true) > 0) {
@@ -329,9 +372,13 @@ export class Ui {
 
     if (needsTenant(u.kind) && hasFeature(s, 'rentDial')) {
       const buttons = (Object.keys(RENT) as RentLevel[])
-        .map((level) => `<button data-act="rent" data-arg="${level}" class="${u.rent === level ? 'on' : ''}" aria-pressed="${u.rent === level}">${RENT[level].label}</button>`)
+        .map((level) => {
+          const can = u.rent === level || canSetRent(s, u, level);
+          return `<button data-act="rent" data-arg="${level}" class="${u.rent === level ? 'on' : ''}" aria-pressed="${u.rent === level}" ${can ? '' : 'disabled'}>${RENT[level].label}</button>`;
+        })
         .join('');
       parts.push(`<div class="rentRow"><span class="muted">Rent</span><div class="seg">${buttons}</div></div>`);
+      if (u.tenant && !u.trouble && (u.rentCapUntil ?? 0) > s.minute) parts.push(`<div class="muted small">They cannot pay more before day ${dayOf(u.rentCapUntil!)}</div>`);
     }
 
     const removable = canRemove(units, u);
@@ -345,6 +392,37 @@ export class Ui {
     return parts.join('');
   }
 
+  /** What has gone wrong in this room, if anything, and the ways out. */
+  private troubleHtml(s: GameState, u: Unit): string {
+    const nights = (n: number) => `${n} ${n === 1 ? 'night' : 'nights'}`;
+    if (u.trouble?.kind === 'late') {
+      const lower = u.rent === 'high' ? 'normal' : 'low';
+      const ease =
+        u.rent === 'low' ? '' : `<button class="btn primary" data-act="rent" data-arg="${lower}">Lower the rent</button>`;
+      return (
+        `<div class="warn">Cannot pay the rent. ${u.rent === 'high' ? 'It is high.' : u.mood < TUNING.happyAt ? 'They are not happy here.' : ''}</div>` +
+        `<div class="muted small">Wait ${nights(u.trouble.days)} and they may pay it all later, or leave. Lower the rent and they stay, paying ${money(fullIncome({ ...u, rent: lower }))} a day.</div>` +
+        `<div class="sheetBtns">${ease}<button class="btn" data-act="letGo">Let them go</button></div>`
+      );
+    }
+    if (u.trouble?.kind === 'grow') {
+      return (
+        `<div class="warn">Needs a second office in ${nights(u.trouble.days)}.</div>` +
+        `<div class="muted small">Business is booming. Build one more office and they take both. If not, they move out with a ${short(Math.round(DEFS[u.kind].cost * TUNING.outgrewShare))} thank-you.</div>` +
+        `<div class="sheetBtns"><button class="btn primary" data-act="pick" data-arg="office">Build an office</button></div>`
+      );
+    }
+    if (canAdvertise(s, u) && (u.closed || (needsTenant(u.kind) && !u.tenant))) {
+      if (unwanted(u)) return '<div class="muted small">Move it, or bring what it needs closer. Then someone will take it on.</div>';
+      const cost = adCost(u);
+      return (
+        `<div class="sheetBtns"><button class="btn primary" data-act="advertise" ${s.cash < cost ? 'disabled' : ''}>Put up an ad · ${short(cost)}</button></div>` +
+        '<div class="muted small">Someone new within hours</div>'
+      );
+    }
+    return '';
+  }
+
   // ---------- hints, ribbons, floats ----------
 
   setHint(def: HintDef | null, words = def?.text ?? ''): void {
@@ -354,15 +432,22 @@ export class Ui {
     // The old words stay in place while the pill fades out.
     if (def) this.hint.textContent = words;
     this.hint.classList.toggle('show', !!def);
+    // The card it points at may be off the edge of the tray.
+    const card = def && this.anchorEl()?.closest('.card');
+    if (card) card.scrollIntoView({ block: 'nearest', inline: 'center' });
   }
 
   private anchorEl(): HTMLElement | null {
     const a = this.hintDef?.anchor;
     if (!a || a === 'line') return null;
+    if (a === 'alert') return document.getElementById('alert');
     if (a === 'place') return document.getElementById('placeBtn');
     if (a === 'clock') return document.getElementById('speed') ?? document.getElementById('clock');
     if (a.startsWith('view:')) return document.getElementById(`view-${a.slice(5)}`);
-    return document.getElementById(`card-${a.slice(6)}`);
+    const kind = a.slice(6) as UnitKind;
+    // On another tab: point at the tab.
+    const tab = TRAY_TABS.find((t) => t.kinds.includes(kind));
+    return document.getElementById(`card-${kind}`) ?? (tab ? document.getElementById(`tab-${tab.id}`) : null);
   }
 
   private placeHint(): void {

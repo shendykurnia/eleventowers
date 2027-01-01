@@ -12,7 +12,15 @@ export type UnitKind =
   | 'gym'
   | 'garden'
   | 'stairs'
-  | 'kiosk';
+  | 'kiosk'
+  | 'daycare'
+  | 'flowers'
+  | 'hotel'
+  | 'grocery'
+  | 'bookshop'
+  | 'karaoke'
+  | 'penthouse'
+  | 'family';
 
 /** What a unit is for. Drives which rules apply to it. */
 export type UnitRole = 'structure' | 'fixed' | 'service' | 'home' | 'work' | 'business' | 'amenity';
@@ -58,6 +66,18 @@ export type RentLevel = 'low' | 'normal' | 'high';
 export interface Tenant {
   name: string;
   sinceDay: number;
+  /** A firm that has already taken a second office. It does not ask for a third. */
+  grown?: boolean;
+}
+
+/** Something that happens to a tenant by chance, with a few nights to respond. */
+export interface Trouble {
+  /** They cannot pay the rent, or the firm has outgrown its office. */
+  kind: 'late' | 'grow';
+  /** Midnights left. */
+  days: number;
+  /** Rent not paid so far. */
+  owed: number;
 }
 
 export interface Unit {
@@ -76,9 +96,20 @@ export interface Unit {
   rent: RentLevel;
   /** Lobby only: it has been given a high ceiling. */
   grand?: boolean;
+  /** After someone left: nobody new comes before this game minute. */
+  vacantUntil?: number;
+  /** An ad has been paid for since it emptied. */
+  advert?: boolean;
+  /** Shops only: it went out of business and the shutters are down. */
+  closed?: boolean;
+  trouble?: Trouble;
+  /** A tenant whose rent was lowered to help them cannot pay more before this game minute. */
+  rentCapUntil?: number;
+  /** Hotels only: rooms taken tonight. */
+  guests?: number;
 }
 
-export type FactorKey = 'quiet' | 'view' | 'access' | 'nearby' | 'rent' | 'spot' | 'customers' | 'terrace' | 'rivals';
+export type FactorKey = 'quiet' | 'view' | 'access' | 'nearby' | 'rent' | 'spot' | 'customers' | 'terrace' | 'rivals' | 'top';
 
 /** One line of a mood breakdown: a cause and what it adds or takes away. */
 export interface MoodFactor {
@@ -128,6 +159,10 @@ export type GameEvent =
   | { type: 'notice'; unitId: number; name: string }
   /** A tenant who had given notice is happy again. */
   | { type: 'stayed'; unitId: number; name: string }
+  /** A shop: business is slow, it shut, it picked up again, or someone new opened it. */
+  | { type: 'shop'; unitId: number; what: 'slow' | 'shut' | 'saved' | 'open' }
+  /** A tenant's bad luck, and how it ended. */
+  | { type: 'trouble'; unitId: number; name: string; what: 'late' | 'paid' | 'broke' | 'grow' | 'grew' | 'outgrew'; amount: number }
   /** Something worth a photo. `lasting` things are still true tomorrow; the rest just happened. */
   | { type: 'moment'; photo: PhotoId; who: string; unitId: number | null; day: number; lasting: boolean }
   | { type: 'unlock'; step: string; grant: number; byTrigger: boolean }
@@ -164,6 +199,9 @@ export interface GameState {
   week?: number[];
   /** The player has been told once what a losing day means. */
   lossWarned?: boolean;
+  /** When chance may next bring someone trouble, and who it was last. */
+  nextTrouble?: number;
+  lastTrouble?: { id: number; kind: Trouble['kind'] };
   /** Things that just happened, for the UI to show once. Not saved. */
   events: GameEvent[];
 }

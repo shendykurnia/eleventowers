@@ -54,7 +54,7 @@ export function runningCost(u: Unit, charged: boolean): number {
   const def = DEFS[u.kind];
   if (u.floor <= 1 || def.upkeep === 0) return 0;
   if (def.income === 0) return def.upkeep;
-  if (!charged) return 0;
+  if (!charged || u.closed) return 0;
   return needsTenant(u.kind) && !u.tenant ? 0 : def.upkeep;
 }
 
@@ -92,10 +92,58 @@ export function incomeMultiplier(mood: number): number {
 
 /** What a unit earns over a full day at its current mood. */
 export function dailyIncome(u: Unit): number {
+  return u.closed || u.trouble?.kind === 'late' ? 0 : fullIncome(u);
+}
+
+/** The same, if the shop were open and the tenant paying. */
+export function fullIncome(u: Unit): number {
   const def = DEFS[u.kind];
   if (def.income === 0) return 0;
+  if (u.kind === 'hotel') return def.income * ((u.guests ?? usualGuests(u.mood)) / T.hotelRooms) * T.hotelFull;
   if (needsTenant(u.kind)) return u.tenant ? def.income * incomeMultiplier(u.mood) * RENT[u.rent].income : 0;
   return def.income * incomeMultiplier(u.mood);
+}
+
+/** The chance that any one hotel room is taken tonight. */
+export function roomTaken(score: number): number {
+  return Math.max(0.1, Math.min(0.95, score / 80));
+}
+
+export function usualGuests(score: number): number {
+  return Math.round(roomTaken(score) * T.hotelRooms);
+}
+
+/** What an ad for this room costs. */
+export function adCost(u: Unit): number {
+  return Math.round((DEFS[u.kind].cost * T.adShare) / 1_000) * 1_000;
+}
+
+/** Minutes until somebody new could take an emptied room. 0 for a room that is not waiting. */
+export function waitLeft(state: GameState, u: Unit): number {
+  return Math.max(0, (u.vacantUntil ?? 0) - state.minute);
+}
+
+/** Can an ad still bring someone sooner? */
+export function canAdvertise(state: GameState, u: Unit): boolean {
+  return !u.advert && waitLeft(state, u) > T.adHours * 60;
+}
+
+/** Would anybody take over this shut shop, the way things are around it? */
+export function shopHopeless(u: Unit): boolean {
+  return !!u.closed && u.mood < T.reopenAt;
+}
+
+/** A room nobody would take as things are, so an ad would be money wasted. */
+export function unwanted(u: Unit): boolean {
+  return shopHopeless(u) || (needsTenant(u.kind) && !u.tenant && u.mood < T.noticeBelow);
+}
+
+/** Rooms that need the player, the most urgent first. */
+export function roomsInTrouble(state: GameState): Unit[] {
+  const left = (u: Unit) => u.trouble?.days ?? (u.noticeDays || 99);
+  return unitsOf(state)
+    .filter((u) => u.noticeDays > 0 || !!u.trouble || shopHopeless(u))
+    .sort((a, b) => left(a) - left(b) || a.floor - b.floor || a.col - b.col);
 }
 
 export function openHours(def: UnitDef): number {

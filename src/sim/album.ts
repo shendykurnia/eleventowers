@@ -3,7 +3,7 @@
 // saved apart from the game and "Start over" leaves it alone.
 
 import { dayOf, hourOf } from './clock';
-import { TUNING as T } from './defs';
+import { DEFS, TUNING as T } from './defs';
 import { unitLabel } from './grid';
 import { isGrand, towerOf } from './queries';
 import type { KeyValueStore } from './save';
@@ -55,7 +55,7 @@ export type Moment = Extract<GameEvent, { type: 'moment' }>;
 function namesakes(units: readonly Unit[]): Unit[][] {
   const byName = new Map<string, Unit[]>();
   for (const u of units) {
-    if (u.kind !== 'apartment' || !u.tenant) continue;
+    if (DEFS[u.kind].role !== 'home' || !u.tenant) continue;
     const group = byName.get(u.tenant.name);
     if (group) group.push(u);
     else byName.set(u.tenant.name, [u]);
@@ -100,7 +100,7 @@ export function moments(state: GameState, happened: readonly GameEvent[], rent =
   const [family] = namesakes(units);
   if (family?.length >= 2) add('cousins', family[0].tenant!.name, family[0].id, true);
   if (family?.length >= 3) add('reunion', family[0].tenant!.name, family[0].id, true);
-  const old = units.find((u) => u.kind === 'apartment' && u.tenant && day - u.tenant.sinceDay >= T.oldFriendDays);
+  const old = units.find((u) => DEFS[u.kind].role === 'home' && u.tenant && day - u.tenant.sinceDay >= T.oldFriendDays);
   if (old) add('oldFriends', old.tenant!.name, old.id, true);
   return out;
 }

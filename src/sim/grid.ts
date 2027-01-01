@@ -120,6 +120,8 @@ export function canPlace(units: readonly Unit[], kind: UnitKind, floor: number, 
   if (kind === 'kiosk' && others.some((u) => u.kind === 'kiosk' && u.floor === floor && u.col > SHAFT_COL === col > SHAFT_COL)) {
     return { ok: false, reason: 'One kiosk per side of a floor.' };
   }
+  if (kind === 'grocery' && others.some((u) => u.kind === 'grocery')) return { ok: false, reason: 'One grocery per tower.' };
+  if (kind === 'penthouse' && floor < built) return { ok: false, reason: 'Only on the top floor.' };
   if (floor >= TUNING.elevatorNeededFrom && !hasElevator(others, floor)) {
     return { ok: false, reason: 'Extend the elevator to this floor first.' };
   }

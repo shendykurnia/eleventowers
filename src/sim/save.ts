@@ -1,5 +1,6 @@
 // Saving is local first: the whole game lives in one JSON string on the device.
 
+import { MIN_PER_DAY } from './clock';
 import { SAVE_VERSION } from './game';
 import { LOBBY_FLOOR, topFloor } from './grid';
 import type { GameState } from './types';
@@ -23,6 +24,8 @@ export function loadGame(store: KeyValueStore): GameState | null {
     const data = JSON.parse(raw) as GameState;
     if (data.version !== SAVE_VERSION || !Array.isArray(data.towers) || data.towers.length === 0) return null;
     data.events = [];
+    // Whoever comes back gets a quiet day first.
+    if (data.nextTrouble !== undefined) data.nextTrouble = Math.max(data.nextTrouble, data.minute + MIN_PER_DAY);
     // Saves from before extra elevator cars and elevator upgrades existed.
     for (const tower of data.towers) {
       tower.cars ??= 1;

@@ -152,7 +152,7 @@ export class Crowd {
 
   /** New tenants walk in from the street. */
   arrive(unit: Unit): void {
-    const n = unit.kind === 'apartment' ? 2 : 3;
+    const n = unit.kind === 'apartment' || unit.kind === 'penthouse' ? 2 : 3;
     const from = this.street();
     for (let i = 0; i < n; i++) {
       this.add(1, from.x + Math.sign(from.x - CORE_X) * i * 14, [this.door(unit)]);
@@ -161,7 +161,7 @@ export class Crowd {
 
   /** Tenants who are moving out walk away. */
   depart(unit: Unit): void {
-    const n = unit.kind === 'apartment' ? 2 : 3;
+    const n = unit.kind === 'apartment' || unit.kind === 'penthouse' ? 2 : 3;
     for (let i = 0; i < n; i++) {
       const door = this.door(unit);
       this.add(unit.floor, door.x + (i - 1) * 6, [this.street()]);
@@ -175,10 +175,11 @@ export class Crowd {
     for (const u of this.units) {
       if (this.people.length >= MAX_PEOPLE) return;
       const def = DEFS[u.kind];
-      if (u.kind === 'apartment' && u.tenant) {
+      if (u.closed) continue;
+      if (def.role === 'home' && u.tenant) {
         if (inHours(hour, 6, 10) && chance(0.4)) this.leave(u);
         else if (inHours(hour, 16, 22) && chance(0.4)) this.comeHome(u);
-        else if (inHours(hour, 10, 22) && chance(0.12)) this.errand(u, ['cafe', 'restaurant', 'gym', 'garden', 'kiosk'], hour);
+        else if (inHours(hour, 10, 22) && chance(0.12)) this.errand(u, ['cafe', 'restaurant', 'gym', 'garden', 'kiosk', 'grocery', 'flowers', 'bookshop', 'karaoke', ...(u.kind === 'family' ? ['daycare'] : [])], hour);
       } else if (u.kind === 'office' && u.tenant) {
         if (inHours(hour, 7, 10) && chance(0.8)) this.comeHome(u);
         else if (inHours(hour, 12, 14) && chance(0.7)) this.errand(u, ['cafe', 'restaurant'], hour);
@@ -216,7 +217,7 @@ export class Crowd {
 
   /** From home or work to somewhere in the tower and back. */
   private errand(u: Unit, kinds: string[], hour: number): void {
-    const places = this.units.filter((v) => kinds.includes(v.kind) && isOpen(DEFS[v.kind], hour));
+    const places = this.units.filter((v) => kinds.includes(v.kind) && !v.closed && isOpen(DEFS[v.kind], hour));
     if (places.length === 0) return;
     const start = this.door(u);
     this.add(u.floor, start.x, [this.door(pickFrom(places), between(25, 55)), this.door(u)]);

@@ -2,18 +2,20 @@
 // same actions through the same rules, one at a time. Watch mode runs it on screen, and the
 // tests run it to check that the game can be played through.
 
-import { DEFS, BUILD_ORDER, ELEVATORS, RENT, TUNING as T } from './defs';
-import { addCar, canAddFloor, canMove, move, moveCost, place, raiseLobby, setRent, upgradeLift } from './game';
-import { builtFloors, canPlace, COLS, elevatorTop, gap, LOBBY_FLOOR, rightOf, SHAFT_COL, spareCells, topRoom } from './grid';
+import { DEFS, BUILD_ORDER, ELEVATORS, LATE_ROOMS, RENT, TUNING as T } from './defs';
+import { addCar, advertise, canAddFloor, canMove, canSetRent, move, moveCost, place, raiseLobby, secondOffice, setRent, upgradeLift } from './game';
+import { builtFloors, canPlace, COLS, elevatorTop, gap, LOBBY_FLOOR, MAX_FLOORS, rightOf, SHAFT_COL, spareCells, topRoom } from './grid';
 import { allReports, elevatorLoad, factorValue, moodReport, PLAIN_RIDE, stairsNear, type Ride } from './mood';
 import { hasFeature, isUnlocked, kindUnlocked } from './onboarding';
-import { builtCount, incomeMultiplier, isGrand, liftCapacity, liftOf, needsTenant, rideFor, towerOf, unitsOf, upkeepOn } from './queries';
+import { adCost, builtCount, canAdvertise, incomeMultiplier, isGrand, liftCapacity, liftOf, needsTenant, rideFor, roomTaken, towerOf, unitsOf, unwanted, upkeepOn } from './queries';
 import type { GameState, MoodReport, RentLevel, Unit, UnitKind } from './types';
 
 export type BotAction =
   | { type: 'place'; kind: UnitKind; floor: number; col: number; why: string }
   | { type: 'move'; id: number; kind: UnitKind; floor: number; col: number; why: string }
   | { type: 'rent'; id: number; kind: UnitKind; level: RentLevel; why: string }
+  /** An ad for a room somebody left. */
+  | { type: 'ad'; id: number; kind: UnitKind; why: string }
   /** Another car for the elevator shaft. */
   | { type: 'car'; why: string }
   /** The next kind of elevator up. */
@@ -61,7 +63,10 @@ export function worth(units: readonly Unit[], ride: Ride = PLAIN_RIDE, charged =
       continue;
     }
     const filled = needsTenant(u.kind) ? occupancy(report.total) : 1;
-    let earning = def.income * incomeMultiplier(report.total) * filled;
+    // A shop nobody visits shuts, once the tower is big enough for that.
+    if (u.closed || (charged && def.role === 'business' && report.total < T.noticeBelow)) continue;
+    const scale = u.kind === 'hotel' ? roomTaken(report.total) * T.hotelFull : incomeMultiplier(report.total);
+    let earning = def.income * scale * filled;
     if (needsTenant(u.kind)) earning *= RENT[u.rent].income;
     total += earning;
     // An empty room costs nothing to run.
@@ -108,6 +113,22 @@ function whyPlace(units: readonly Unit[], before: readonly Unit[], unit: Unit): 
       return unit.floor >= 5 && byWindow(unit) ? `${name} up high, for the view` : `${name} close to the homes`;
     case 'gym':
       return `${name}, away from the homes`;
+    case 'daycare':
+      return `${name} close to the homes`;
+    case 'flowers':
+      return factorValue(report, 'nearby') > 0 ? `${name} near the sky garden` : `${name} close to the homes`;
+    case 'hotel':
+      return `${name} up high, for the view`;
+    case 'grocery':
+      return unit.floor <= T.groceryLowFloor ? `${name} close to the street` : `${name} for the homes up here`;
+    case 'bookshop':
+      return `${name} in a quiet corner`;
+    case 'karaoke':
+      return `${name}, far from sleeping homes`;
+    case 'penthouse':
+      return `${name} on the very top`;
+    case 'family':
+      return `${name} in a quiet spot`;
     case 'garden': {
       const quieter = before.some((u) => {
         if (u.kind !== 'apartment' && u.kind !== 'office') return false;
@@ -132,7 +153,7 @@ function article(name: string): string {
 }
 
 function isNoisyHome(units: readonly Unit[], u: Unit): boolean {
-  return u.kind === 'apartment' && factorValue(moodReport(units, u), 'quiet') <= -T.noisyAt;
+  return DEFS[u.kind].role === 'home' && factorValue(moodReport(units, u), 'quiet') <= -T.noisyAt;
 }
 
 function noisyIds(units: readonly Unit[]): Set<number> {
@@ -149,9 +170,20 @@ function rightWingOpen(units: readonly Unit[], floor: number): boolean {
   return canPlace(units, 'cafe', floor, COLS - DEFS.cafe.width).ok;
 }
 
+const isLate = (kind: UnitKind) => LATE_ROOMS.includes(kind);
+
+/**
+ * How high it means to go. Floor 11 tops out the tower; the floors above are for the rooms that
+ * arrive afterwards, and the very last one is kept for the penthouse.
+ */
+function ceiling(state: GameState): number {
+  if (!towerOf(state).toppedOut || !LATE_ROOMS.some((k) => kindUnlocked(state, k))) return T.topOutFloor;
+  return kindUnlocked(state, 'penthouse') ? MAX_FLOORS : MAX_FLOORS - 1;
+}
+
 /** Highest floor worth building on right now. */
-function reach(units: readonly Unit[]): number {
-  return Math.min(T.topOutFloor, builtFloors(units));
+function reach(state: GameState, units: readonly Unit[]): number {
+  return Math.min(ceiling(state), builtFloors(units));
 }
 
 /**
@@ -210,10 +242,14 @@ function bestSpot(state: GameState, units: readonly Unit[], kind: UnitKind, base
   let best: Scored | null = null;
   let bestSlip: Scored | null = null;
   const spare = def.width === 1 ? spareCells(units) : [];
-  for (let floor = LOBBY_FLOOR + 1; floor <= reach(units); floor++) {
+  for (let floor = LOBBY_FLOOR + 1; floor <= reach(state, units); floor++) {
     for (let col = 0; col + def.width <= COLS; col++) {
+      // The new floors are for the new rooms, one of each, until every kind has had its turn.
+      if (floor > T.topOutFloor && !kindUnlocked(state, LATE_ROOMS[LATE_ROOMS.length - 1]) && (!isLate(kind) || builtCount(state, kind) > 0)) continue;
+      // Nothing that plays music near the top, where the penthouse is to sleep.
+      if (kind === 'karaoke' && floor > MAX_FLOORS - 2) continue;
       // Homes keep to the left wing; the loud businesses keep to the right.
-      if (kind === 'apartment' && col > SHAFT_COL) continue;
+      if ((kind === 'apartment' || kind === 'hotel') && col > SHAFT_COL) continue;
       if (def.noise?.evening && kind !== 'elevator' && col < SHAFT_COL) continue;
       if (!canPlace(units, kind, floor, col).ok) continue;
       // Each wing of a floor is built from the window inwards, so no odd gaps are left.
@@ -241,10 +277,12 @@ function bestSpot(state: GameState, units: readonly Unit[], kind: UnitKind, base
       // The slip has to be one it can put right later, by moving the home.
       if (slip && louder > 0 && (!bestSlip || gain > bestSlip.gain)) bestSlip = scored;
       // Otherwise a home never goes where it could not sleep.
-      if (kind === 'apartment' && louder > 0) continue;
+      if (def.role === 'home' && louder > 0) continue;
       if (!best || score > best.score) best = scored;
     }
   }
+  // A late room is only worth trying where it would do well.
+  if (best && isLate(kind) && (best as Scored).gain <= 0) return null;
   if (bestSlip) bestSlip.slip = true;
   const pick = bestSlip ?? best;
   if (pick) {
@@ -262,7 +300,7 @@ type MoveAction = Extract<BotAction, { type: 'move' }>;
 /** The best place to move one unit to, judged by what the whole tower would earn. */
 function bestMove(state: GameState, units: readonly Unit[], u: Unit, base: number, accept: (after: Unit[], moved: Unit) => boolean): { action: MoveAction; gain: number } | null {
   let best: { action: MoveAction; gain: number } | null = null;
-  for (let floor = LOBBY_FLOOR + 1; floor <= reach(units); floor++) {
+  for (let floor = LOBBY_FLOOR + 1; floor <= reach(state, units); floor++) {
     for (let col = 0; col + DEFS[u.kind].width <= COLS; col++) {
       if (!canMove(units, u, floor, col).ok) continue;
       const moved = { ...u, floor, col };
@@ -279,9 +317,9 @@ function bestMove(state: GameState, units: readonly Unit[], u: Unit, base: numbe
 function rescue(state: GameState, units: readonly Unit[], reports: Map<number, MoodReport>, base: number): BotAction | null {
   let best: { action: MoveAction; gain: number } | null = null;
   for (const u of units) {
-    if (!needsTenant(u.kind)) continue;
+    if (!needsTenant(u.kind) && DEFS[u.kind].role !== 'business') continue;
     const report = reports.get(u.id);
-    if (!report || report.total >= FIX_BELOW) continue;
+    if (!report || report.total >= (needsTenant(u.kind) ? FIX_BELOW : T.noticeBelow)) continue;
     const cost = moveCost(u);
     if (state.cash < cost + reserveOf(state)) continue;
     const found = bestMove(state, units, u, base, (after, moved) => (moodReport(after, moved)?.total ?? 0) >= T.happyAt - 5);
@@ -340,10 +378,31 @@ function rentChange(state: GameState, units: readonly Unit[], reports: Map<numbe
     let want: RentLevel = 'normal';
     if (plain >= 75 || (u.rent === 'high' && plain >= 70)) want = 'high';
     else if (plain < 45) want = 'low';
-    if (want === u.rent) continue;
+    if (want === u.rent || !canSetRent(state, u, want)) continue;
     const name = DEFS[u.kind].name.toLowerCase();
     const why = want === 'high' ? `Happy ${name}: rent up a little` : want === 'low' ? `Lower rent, so this ${name} stays` : `Rent back to normal here`;
     return { type: 'rent', id: u.id, kind: u.kind, level: want, why };
+  }
+  return null;
+}
+
+/** What it does about other people's bad luck, and about rooms somebody left. */
+function help(state: GameState, units: readonly Unit[]): BotAction | null {
+  for (const u of units) {
+    const name = DEFS[u.kind].name.toLowerCase();
+    if (u.trouble?.kind === 'late' && u.rent !== 'low') {
+      return { type: 'rent', id: u.id, kind: u.kind, level: u.rent === 'high' ? 'normal' : 'low', why: 'Lower rent, so they can pay' };
+    }
+    if (u.trouble?.kind === 'grow' && !secondOffice(units, u)) {
+      let spot: { floor: number; col: number } | null = null;
+      for (let floor = LOBBY_FLOOR + 1; floor <= reach(state, units) && !spot; floor++) {
+        for (let col = 0; col + DEFS.office.width <= COLS && !spot; col++) if (canPlace(units, 'office', floor, col).ok) spot = { floor, col };
+      }
+      if (spot && state.cash >= DEFS.office.cost + reserveOf(state)) return { type: 'place', kind: 'office', ...spot, why: 'Second office for a growing firm' };
+    }
+    if (canAdvertise(state, u) && !unwanted(u) && state.cash >= adCost(u) + reserveOf(state)) {
+      return { type: 'ad', id: u.id, kind: u.kind, why: `An ad for the empty ${name}` };
+    }
   }
   return null;
 }
@@ -352,7 +411,7 @@ function rentChange(state: GameState, units: readonly Unit[], reports: Map<numbe
 function elevatorNext(state: GameState, units: readonly Unit[]): Extract<BotAction, { type: 'place' }> | null {
   if (!kindUnlocked(state, 'elevator')) return null;
   const floor = elevatorTop(units) + 1;
-  if (floor > T.topOutFloor || !canPlace(units, 'elevator', floor, SHAFT_COL).ok) return null;
+  if (floor > ceiling(state) || !canPlace(units, 'elevator', floor, SHAFT_COL).ok) return null;
   const why = floor <= topRoom(units) ? `Elevator to floor ${floor}, no stairs` : `Elevator up to floor ${floor}`;
   return { type: 'place', kind: 'elevator', floor, col: SHAFT_COL, why };
 }
@@ -368,7 +427,7 @@ export function chooseAction(state: GameState): BotAction | null {
     return state.cash < DEFS.floor.cost ? { type: 'wait', why: 'Saving for a new floor' } : { type: 'place', kind: 'floor', floor: next, col: 0, why: 'First, a floor' };
   }
   // It plans as if the next floor were already there. If the plan uses it, the floor comes first.
-  const may = next <= T.topOutFloor && canAddFloor(state).ok && (next < T.elevatorNeededFrom || elevatorTop(units) >= next - 1);
+  const may = next <= ceiling(state) && canAddFloor(state).ok && (next < T.elevatorNeededFrom || elevatorTop(units) >= next - 1);
   if (!may) return plan(state, units);
   const action = plan(state, [...units, ghostUnit('floor', next, 0)]);
   if (!action || (action.type !== 'place' && action.type !== 'move') || action.floor < next) return action;
@@ -389,7 +448,7 @@ function plan(state: GameState, units: readonly Unit[]): BotAction | null {
   const orWait = (name: string): BotAction => rentChange(state, units, reports) ?? { type: 'wait', why: `Saving for ${name}` };
 
   // 1. Put right anything that has gone wrong.
-  const fix = rescue(state, units, reports, base) ?? quieten(state, units, reports, base);
+  const fix = help(state, units) ?? rescue(state, units, reports, base) ?? quieten(state, units, reports, base);
   if (fix) return fix;
 
   // The shaft is about to fill up: another car, before anyone has to queue.
@@ -439,7 +498,7 @@ function plan(state: GameState, units: readonly Unit[]): BotAction | null {
   if (room) return spare >= room.cost ? room.action : orWait(article(DEFS[room.action.kind].name));
 
   // 5. Nothing left worth building down here: go up one floor.
-  if (lift) return spare >= DEFS.elevator.cost ? lift : orWait('the elevator');
+  if (lift && lift.floor <= T.topOutFloor) return spare >= DEFS.elevator.cost ? lift : orWait('the elevator');
 
   // 6. A finished tower has money to spare for a better elevator.
   if (better && tower.toppedOut && state.cash >= better.price + 10_000) return { type: 'lift', why: liftWhy(tower.lift + 1) };
@@ -464,6 +523,7 @@ export function applyAction(state: GameState, action: BotAction): boolean {
   if (action.type === 'car') return addCar(state).ok;
   if (action.type === 'lift') return upgradeLift(state).ok;
   if (action.type === 'lobby') return raiseLobby(state).ok;
-  if (action.type === 'rent') setRent(state, action.id, action.level);
+  if (action.type === 'ad') return advertise(state, action.id).ok;
+  if (action.type === 'rent') return setRent(state, action.id, action.level);
   return true;
 }

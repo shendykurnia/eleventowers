@@ -137,7 +137,106 @@ export const DEFS: Record<UnitKind, UnitDef> = {
     open: [],
     likes: 'Fits a spare cell. Earns a little.',
   },
+
+  // From here on: rooms that arrive one at a time once the tower has topped out. Each asks a new
+  // question about where things go, and floors 12 to 15 are there to put them on.
+  daycare: {
+    kind: 'daycare',
+    name: 'Daycare',
+    role: 'business',
+    width: 3,
+    cost: 48_000,
+    income: 7_000,
+    upkeep: 2_000,
+    open: [{ from: 7, to: 18 }],
+    likes: 'Homes within 3 floors. Loud by day, silent at night.',
+    noise: { level: 20, day: true, evening: false, label: 'daycare' },
+  },
+  flowers: {
+    kind: 'flowers',
+    name: 'Flower shop',
+    role: 'business',
+    width: 2,
+    cost: 30_000,
+    income: 5_000,
+    upkeep: 1_500,
+    open: [{ from: 8, to: 19 }],
+    likes: 'A sky garden and homes within 3 floors.',
+  },
+  hotel: {
+    kind: 'hotel',
+    name: 'Hotel',
+    role: 'business',
+    width: 5,
+    cost: 150_000,
+    income: 15_000,
+    upkeep: 5_000,
+    open: [],
+    likes: 'A view, quiet evenings, food close by. Different every night.',
+  },
+  grocery: {
+    kind: 'grocery',
+    name: 'Grocery',
+    role: 'business',
+    width: 3,
+    cost: 60_000,
+    income: 8_000,
+    upkeep: 2_500,
+    open: [{ from: 8, to: 22 }],
+    likes: 'Floors 2 and 3. Feeds homes within 5 floors. One per tower.',
+  },
+  bookshop: {
+    kind: 'bookshop',
+    name: 'Bookshop',
+    role: 'business',
+    width: 2,
+    cost: 32_000,
+    income: 5_000,
+    upkeep: 1_500,
+    open: [{ from: 9, to: 20 }],
+    likes: 'Quiet days and a café within 3 floors.',
+  },
+  karaoke: {
+    kind: 'karaoke',
+    name: 'Karaoke',
+    role: 'business',
+    width: 4,
+    cost: 90_000,
+    income: 12_000,
+    upkeep: 4_000,
+    open: [{ from: 18, to: 24 }],
+    likes: 'Restaurants love one nearby. Very loud in the evening.',
+    noise: { level: 30, day: false, evening: true, label: 'karaoke' },
+  },
+  penthouse: {
+    kind: 'penthouse',
+    name: 'Penthouse',
+    role: 'home',
+    width: 5,
+    cost: 180_000,
+    income: 15_000,
+    upkeep: 4_000,
+    open: [],
+    likes: 'Only the very top floor will do.',
+  },
+  family: {
+    kind: 'family',
+    name: 'Family home',
+    role: 'home',
+    width: 3,
+    cost: 40_000,
+    income: 6_600,
+    upkeep: 1_600,
+    open: [],
+    likes: 'A garden and a daycare close by. Hears noise twice as loud.',
+  },
 };
+
+/** Everything people live in. */
+export const HOMES = (Object.keys(DEFS) as UnitKind[]).filter((k) => DEFS[k].role === 'home');
+
+/** The rooms that arrive after topping out, in order. */
+export const LATE_ROOMS: UnitKind[] = ['daycare', 'flowers', 'hotel', 'karaoke', 'bookshop', 'grocery', 'penthouse', 'family'];
 
 export interface LiftDef {
   name: string;
@@ -164,7 +263,16 @@ export const ELEVATORS: LiftDef[] = [
 ];
 
 /** The order rooms appear in the build tray, after Floor. */
-export const BUILD_ORDER: UnitKind[] = ['apartment', 'office', 'cafe', 'kiosk', 'elevator', 'restaurant', 'garden', 'gym', 'stairs'];
+export const BUILD_ORDER: UnitKind[] = ['apartment', 'office', 'cafe', 'kiosk', 'elevator', 'restaurant', 'garden', 'gym', 'stairs', ...LATE_ROOMS];
+
+export type TrayTab = 'rooms' | 'shops' | 'building';
+
+/** Once there are too many cards for one glance, the tray sorts them. Floor is in every group. */
+export const TRAY_TABS: { id: TrayTab; label: string; kinds: UnitKind[] }[] = [
+  { id: 'rooms', label: 'Rooms', kinds: ['apartment', 'family', 'penthouse', 'office', 'hotel'] },
+  { id: 'shops', label: 'Shops', kinds: ['cafe', 'kiosk', 'restaurant', 'gym', 'daycare', 'flowers', 'grocery', 'bookshop', 'karaoke'] },
+  { id: 'building', label: 'Building', kinds: ['elevator', 'stairs', 'garden'] },
+];
 
 export const RENT: Record<RentLevel, { income: number; mood: number; label: string }> = {
   low: { income: 0.8, mood: 8, label: 'Low' },
@@ -202,6 +310,32 @@ export const TUNING = {
   noticeBelow: 35,
   noticeDays: 3,
   happyAt: 60,
+
+  // When someone leaves for good. None of this applies before the 'closing' step: a small tower
+  // refills at once, so the early game forgives.
+  /** Nights a room stays empty after its tenant or shop has gone. */
+  vacantDays: 3,
+  /** An ad costs this share of the room, and someone new comes within this many hours. */
+  adShare: 0.15,
+  adHours: 8,
+  /** Nobody takes over a shop that would score below this. */
+  reopenAt: 40,
+
+  // Bad luck. Chance picks who and when; the player always has a few nights and a way out.
+  troubleDays: 3,
+  /** Nobody has bad luck in a tower with fewer tenants than this. */
+  troubleFrom: 12,
+  /** Days from one to the next, plus up to one more: with this many tenants or more, the shorter gap. */
+  troubleGap: 3,
+  troubleGapBig: 2,
+  troubleBig: 20,
+  /** Chance that someone behind on rent catches up without help. */
+  catchUp: 0.5,
+  /** Days after their rent was lowered before they can pay more again. */
+  rentCapDays: 5,
+  /** A firm that leaves for a bigger place says thank you with this share of the office's price. */
+  outgrewShare: 0.1,
+  outgrowAfterDays: 8,
 
   // Noise
   noisePerFloor: 8,
@@ -246,6 +380,13 @@ export const TUNING = {
   homeFood: 6,
   homeGarden: 8,
   homeGym: 4,
+  homeDaycare: 4,
+  /** A family gets more from a garden and a daycare, and hears everything twice as loud. */
+  familyGarden: 14,
+  familyDaycare: 12,
+  familyHears: 2,
+  /** A penthouse with a floor above it. */
+  notOnTop: 45,
   officeFood: 8,
   officeGym: 4,
 
@@ -269,6 +410,36 @@ export const TUNING = {
   gymPerMember: 6,
   gymMaxMembers: 10,
   rivalPenalty: 15,
+  restaurantKaraoke: 10,
+  daycareBase: 20,
+  daycarePerHome: 6,
+  daycareMaxHomes: 8,
+  flowersBase: 25,
+  flowersPerHome: 4,
+  flowersMaxHomes: 6,
+  flowersGarden: 20,
+  hotelBase: 20,
+  hotelPerView: 2,
+  hotelFood: 14,
+  /** Hotel rooms, one to a cell. All of them taken pays this many times the usual income. */
+  hotelRooms: 5,
+  hotelFull: 1.6,
+  /** Rooms the elevator has to serve for one hotel. */
+  hotelLoad: 3,
+  groceryBase: 25,
+  groceryLow: 20,
+  groceryLowFloor: 3,
+  groceryReach: 5,
+  groceryPerHome: 3,
+  groceryMaxHomes: 12,
+  bookshopBase: 30,
+  bookshopCafe: 15,
+  bookshopPerVisitor: 2,
+  bookshopMaxVisitors: 10,
+  karaokeBase: 30,
+  karaokeRestaurant: 14,
+  karaokePerGuest: 4,
+  karaokeMaxGuests: 10,
 
   /** A room on every floor up to this one "tops out" the tower. */
   topOutFloor: 11,

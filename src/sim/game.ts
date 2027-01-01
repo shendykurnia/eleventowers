@@ -1,14 +1,16 @@
 // The game loop and the player's actions. Pure state changes: no drawing, no timers.
 
 import { moments } from './album';
-import { dayOf, hourOf, MIN_PER_HOUR } from './clock';
+import { dayOf, hourOf, MIN_PER_DAY, MIN_PER_HOUR } from './clock';
 import { DEFS, ELEVATORS, TUNING as T } from './defs';
 import { builtFloors, canPlace, canRemove, emptyBelowTop, LOBBY_FLOOR, MAX_FLOORS, SHAFT_COL, topRoom } from './grid';
 import { allReports, moodReport } from './mood';
 import { checkOnboarding, cheapestCost, hasFeature, kindUnlocked } from './onboarding';
-import { hourlyIncome, isGrand, liftOf, needsTenant, rideFor, runningCost, towerOf, upkeepOn } from './queries';
+import {
+  adCost, canAdvertise, fullIncome, hourlyIncome, isGrand, isOpen, liftOf, needsTenant, openHours, rideFor, roomTaken, runningCost, tenantCount, towerOf, unwanted, upkeepOn,
+} from './queries';
 import { pick, rand } from './rng';
-import type { GameState, PlaceCheck, RentLevel, Tower, Unit, UnitKind } from './types';
+import type { GameState, MoodReport, PlaceCheck, RentLevel, Tower, Trouble, Unit, UnitKind } from './types';
 
 export const SAVE_VERSION = 1;
 
@@ -61,6 +63,7 @@ function afterLayoutChange(state: GameState): void {
     tower.toppedOut = true;
     state.events.push({ type: 'toppedOut' });
   }
+  judgeEmpty(state);
   checkOnboarding(state);
 }
 
@@ -229,9 +232,68 @@ export function weeklyGift(state: GameState): number {
   return T.weeklyGift;
 }
 
-export function setRent(state: GameState, id: number, level: RentLevel): void {
+const LEVELS: RentLevel[] = ['low', 'normal', 'high'];
+
+/** Can this rent be set? Somebody who was just helped cannot pay more again for a while. */
+export function canSetRent(state: GameState, unit: Unit, level: RentLevel): boolean {
+  if (!needsTenant(unit.kind)) return false;
+  return LEVELS.indexOf(level) <= LEVELS.indexOf(unit.rent) || (unit.trouble?.kind !== 'late' && (unit.rentCapUntil ?? 0) <= state.minute);
+}
+
+/** Sets a rent. Lowering it for someone who cannot pay settles the matter: they pay again from now on. */
+export function setRent(state: GameState, id: number, level: RentLevel): boolean {
   const unit = towerOf(state).units.find((u) => u.id === id);
-  if (unit && needsTenant(unit.kind)) unit.rent = level;
+  if (!unit || !canSetRent(state, unit, level)) return false;
+  const lower = LEVELS.indexOf(level) < LEVELS.indexOf(unit.rent);
+  unit.rent = level;
+  judgeEmpty(state);
+  if (lower && unit.trouble?.kind === 'late') {
+    delete unit.trouble;
+    unit.rentCapUntil = state.minute + T.rentCapDays * MIN_PER_DAY;
+  }
+  return true;
+}
+
+/** Ends things early with someone who cannot pay. */
+export function letGo(state: GameState, id: number): boolean {
+  const unit = towerOf(state).units.find((u) => u.id === id);
+  if (!unit?.tenant || unit.trouble?.kind !== 'late') return false;
+  state.events.push({ type: 'moveout', unitId: unit.id, name: unit.tenant.name });
+  vacate(state, unit);
+  judgeEmpty(state);
+  return true;
+}
+
+/** Pays for an ad, so an emptied room finds someone in hours instead of days. */
+export function advertise(state: GameState, id: number): ActionResult {
+  const unit = towerOf(state).units.find((u) => u.id === id);
+  if (!unit || !canAdvertise(state, unit)) return { ok: false, reason: 'No need for an ad.' };
+  if (unwanted(unit)) return { ok: false, reason: 'Nobody wants it here yet.' };
+  const cost = adCost(unit);
+  if (state.cash < cost) return { ok: false, reason: 'Not enough cash yet.' };
+  state.cash -= cost;
+  unit.advert = true;
+  unit.vacantUntil = state.minute + Math.ceil((0.4 + 0.6 * rand(state)) * T.adHours) * MIN_PER_HOUR;
+  return { ok: true, unit };
+}
+
+/** Empties a home or office. Once the tower is big, word takes days to get round that it is free. */
+function vacate(state: GameState, unit: Unit): void {
+  unit.tenant = null;
+  unit.noticeDays = 0;
+  delete unit.trouble;
+  delete unit.rentCapUntil;
+  delete unit.advert;
+  if (hasFeature(state, 'vacancy')) unit.vacantUntil = state.minute + T.vacantDays * MIN_PER_DAY;
+}
+
+/** Nobody is in an empty or shut room to get used to a change, so its score is simply what the spot deserves now. */
+function judgeEmpty(state: GameState): void {
+  const units = towerOf(state).units;
+  const empty = units.filter((u) => u.closed || (needsTenant(u.kind) && !u.tenant));
+  if (!empty.length) return;
+  const reports = allReports(units, rideFor(state));
+  for (const u of empty) u.mood = reports.get(u.id)?.total ?? u.mood;
 }
 
 function fillChance(target: number): number {
@@ -239,25 +301,139 @@ function fillChance(target: number): number {
   return 0;
 }
 
+function takeDeposit(state: GameState, unit: Unit): number {
+  if (unit.depositPaid) return 0;
+  const deposit = depositFor(unit.kind);
+  unit.depositPaid = true;
+  state.cash += deposit;
+  state.today.income += deposit;
+  return deposit;
+}
+
 function moveIn(state: GameState, unit: Unit, target: number): void {
   const name = DEFS[unit.kind].role === 'home' ? `The ${pick(state, FAMILIES)} family` : pick(state, FIRMS);
   unit.tenant = { name, sinceDay: dayOf(state.minute) };
   unit.mood = target;
   unit.noticeDays = 0;
-  let deposit = 0;
-  if (!unit.depositPaid) {
-    deposit = depositFor(unit.kind);
-    unit.depositPaid = true;
-    state.cash += deposit;
-    state.today.income += deposit;
-  }
+  delete unit.vacantUntil;
+  delete unit.advert;
+  const deposit = takeDeposit(state, unit);
   state.moveIns += 1;
   state.events.push({ type: 'movein', unitId: unit.id, name, deposit });
 }
 
+function earn(state: GameState, amount: number): void {
+  state.cash += amount;
+  state.today.income += amount;
+}
+
+/** One more night of somebody's bad luck. On the last one it is settled. */
+function troubleNight(state: GameState, u: Unit, trouble: Trouble): void {
+  trouble.days -= 1;
+  if (trouble.days > 0) return;
+  const name = u.tenant!.name;
+  const tell = (what: 'paid' | 'broke' | 'outgrew', amount: number) => state.events.push({ type: 'trouble', unitId: u.id, name, what, amount });
+  if (trouble.kind === 'grow') {
+    const thanks = Math.round(DEFS[u.kind].cost * T.outgrewShare);
+    earn(state, thanks);
+    vacate(state, u);
+    tell('outgrew', thanks);
+  } else if (rand(state) < T.catchUp) {
+    const owed = Math.round(trouble.owed);
+    earn(state, owed);
+    delete u.trouble;
+    tell('paid', owed);
+  } else {
+    vacate(state, u);
+    tell('broke', 0);
+  }
+}
+
+/** Shops follow the same rule as tenants: three nights below the line, and the shutters come down. */
+function shopNight(state: GameState, u: Unit): void {
+  const tell = (what: 'slow' | 'shut' | 'saved') => state.events.push({ type: 'shop', unitId: u.id, what });
+  if (u.mood >= T.noticeBelow) {
+    if (u.noticeDays > 0) tell('saved');
+    u.noticeDays = 0;
+  } else if (u.noticeDays === 0) {
+    u.noticeDays = T.noticeDays;
+    tell('slow');
+  } else {
+    if (u.noticeDays > 1) {
+      u.noticeDays -= 1;
+      return;
+    }
+    // A rival may have shut this very night. If that is all it took, this one holds on.
+    const units = towerOf(state).units;
+    if (allReports(units, rideFor(state)).get(u.id)!.total >= T.noticeBelow) return;
+    u.noticeDays = 0;
+    u.closed = true;
+    delete u.advert;
+    u.vacantUntil = state.minute + T.vacantDays * MIN_PER_DAY;
+    tell('shut');
+  }
+}
+
+/** Now and then, in a big tower, somebody has bad luck. Never two at once, and never the same tenant twice running. */
+function stirTrouble(state: GameState): void {
+  const units = towerOf(state).units;
+  const count = tenantCount(state);
+  if (!hasFeature(state, 'lateRent') || count < T.troubleFrom || units.some((u) => u.trouble)) return;
+  if (state.minute < (state.nextTrouble ?? 0)) return;
+  const day = dayOf(state.minute);
+  const settled = units.filter((u) => u.tenant && u.noticeDays === 0 && u.id !== state.lastTrouble?.id);
+  // High rent is a gamble, and so is a tenant who is only just content. Happy ones on a fair rent always pay.
+  const late = settled.filter((u) => day - u.tenant!.sinceDay >= 3 && (u.rent === 'high' || (u.rent === 'normal' && u.mood < T.happyAt)));
+  const grow = hasFeature(state, 'outgrown')
+    ? settled.filter((u) => DEFS[u.kind].role === 'work' && !u.tenant!.grown && u.mood >= T.happyAt && day - u.tenant!.sinceDay >= T.outgrowAfterDays)
+    : [];
+  const kinds: Trouble['kind'][] = [];
+  if (late.length) kinds.push('late');
+  if (grow.length) kinds.push('grow');
+  if (!kinds.length) return;
+  const kind = kinds.find((k) => k !== state.lastTrouble?.kind) ?? kinds[0];
+  const unit = pick(state, kind === 'late' ? late : grow);
+  unit.trouble = { kind, days: T.troubleDays, owed: 0 };
+  state.lastTrouble = { id: unit.id, kind };
+  const gap = (count >= T.troubleBig ? T.troubleGapBig : T.troubleGap) + rand(state);
+  state.nextTrouble = state.minute + Math.round(gap * MIN_PER_DAY);
+  state.events.push({ type: 'trouble', unitId: unit.id, name: unit.tenant!.name, what: kind, amount: 0 });
+}
+
+/** The nearest empty office a growing firm could take as well. */
+export function secondOffice(units: readonly Unit[], firm: Unit): Unit | undefined {
+  return units
+    .filter((u) => u.kind === firm.kind && u.id !== firm.id && !u.tenant)
+    .sort((a, b) => Math.abs(a.floor - firm.floor) - Math.abs(b.floor - firm.floor))[0];
+}
+
+function growFirms(state: GameState, reports: Map<number, MoodReport>): void {
+  const units = towerOf(state).units;
+  for (const u of units) {
+    if (u.trouble?.kind !== 'grow' || !u.tenant) continue;
+    const more = secondOffice(units, u);
+    if (!more) continue;
+    delete u.trouble;
+    u.tenant.grown = true;
+    more.tenant = { name: u.tenant.name, sinceDay: dayOf(state.minute), grown: true };
+    more.mood = reports.get(more.id)?.total ?? 50;
+    more.noticeDays = 0;
+    delete more.vacantUntil;
+    delete more.advert;
+    state.moveIns += 1;
+    state.events.push({ type: 'trouble', unitId: more.id, name: u.tenant.name, what: 'grew', amount: takeDeposit(state, more) });
+  }
+}
+
 function midnight(state: GameState): void {
+  const shops = hasFeature(state, 'vacancy');
   for (const u of towerOf(state).units) {
+    if (shops && DEFS[u.kind].role === 'business' && !u.closed) shopNight(state, u);
     if (!u.tenant) continue;
+    if (u.trouble) {
+      troubleNight(state, u, u.trouble);
+      continue;
+    }
     if (u.mood >= T.noticeBelow) {
       if (u.noticeDays > 0) state.events.push({ type: 'stayed', unitId: u.id, name: u.tenant.name });
       u.noticeDays = 0;
@@ -268,7 +444,7 @@ function midnight(state: GameState): void {
       u.noticeDays -= 1;
       if (u.noticeDays === 0) {
         state.events.push({ type: 'moveout', unitId: u.id, name: u.tenant.name });
-        u.tenant = null;
+        vacate(state, u);
       }
     }
   }
@@ -296,6 +472,7 @@ function onHour(state: GameState): void {
   const charged = upkeepOn(state);
   for (const u of units) {
     income += hourlyIncome(u, ended);
+    if (u.trouble?.kind === 'late' && isOpen(DEFS[u.kind], ended)) u.trouble.owed += fullIncome(u) / openHours(DEFS[u.kind]);
     upkeep += runningCost(u, charged) / 24;
   }
   upkeep += ((towerOf(state).cars - 1) * T.carUpkeep) / 24;
@@ -304,13 +481,31 @@ function onHour(state: GameState): void {
   state.today.upkeep += upkeep;
 
   // Moods drift toward what the layout deserves; empty units fill if the spot suits someone.
-  const reports = allReports(units, rideFor(state));
+  let reports = allReports(units, rideFor(state));
+  growFirms(state, reports);
   for (const u of units) {
     const target = reports.get(u.id)?.total;
     if (target === undefined) continue;
+    // A hotel finds out who is staying each afternoon.
+    if (u.kind === 'hotel' && hour === 15) u.guests = Array.from({ length: T.hotelRooms }).filter(() => rand(state) < roomTaken(u.mood)).length;
+    if (u.closed) {
+      u.mood = target;
+      if (target >= T.reopenAt && state.minute >= (u.vacantUntil ?? 0)) {
+        delete u.closed;
+        delete u.vacantUntil;
+        delete u.advert;
+        u.noticeDays = 0;
+        state.events.push({ type: 'shop', unitId: u.id, what: 'open' });
+        // It is a rival again, so the next shut shop is judged with it open.
+        reports = allReports(units, rideFor(state));
+      }
+      continue;
+    }
     if (needsTenant(u.kind) && !u.tenant) {
       u.mood = target;
-      const sure = state.moveIns < T.guaranteedMoveIns;
+      if (state.minute < (u.vacantUntil ?? 0)) continue;
+      // Whoever answered the ad is ready to sign, unless the spot is hopeless.
+      const sure = state.moveIns < T.guaranteedMoveIns || (!!u.advert && target >= T.noticeBelow);
       if (sure || rand(state) < fillChance(target)) moveIn(state, u, target);
       continue;
     }
@@ -318,7 +513,11 @@ function onHour(state: GameState): void {
     u.mood = Math.abs(diff) < 0.5 ? target : u.mood + diff * T.moodDrift;
   }
 
-  if (hour === 0) midnight(state);
+  if (hour === 0) {
+    midnight(state);
+    judgeEmpty(state);
+  }
+  if (hour === 9) stirTrouble(state);
   state.events.push(...moments(state, state.events.slice(before), income));
 
   if (state.cash < cheapestCost(state)) state.lowCashSince ??= state.minute;

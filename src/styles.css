@@ -124,6 +124,37 @@ button:focus-visible {
   background: var(--amber);
 }
 
+.chip.alert {
+  gap: 5px;
+  background: var(--coral);
+  border-color: transparent;
+  color: var(--navy);
+}
+
+.tabs {
+  height: 34px;
+}
+
+.tabs button {
+  position: relative;
+}
+
+.tabs button.fresh::after {
+  content: '';
+  position: absolute;
+  top: 4px;
+  right: 3px;
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: var(--amber);
+}
+
+.seg button:disabled {
+  opacity: 0.35;
+  cursor: default;
+}
+
 .counter b {
   color: var(--amber);
 }
@@ -770,6 +801,15 @@ button:focus-visible {
   .top .fitBtn,
   .top .menuBtn {
     order: 2;
+  }
+
+  /* With an alert up there is no room for the way back on the first row, so it takes the counter's place below. */
+  .top:has(.alert):has(.fitBtn) .counter {
+    display: none;
+  }
+
+  .top:has(.alert) .fitBtn {
+    order: 5;
   }
 
   .top .break {

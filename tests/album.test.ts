@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { award, hasPhoto, loadAlbum, moments, newAlbum, openWall, PHOTOS, saveAlbum, type Moment } from '../src/sim/album';
+import { award, loadAlbum, moments, newAlbum, openWall, PHOTOS, saveAlbum, type Moment } from '../src/sim/album';
 import { applyAction, chooseAction } from '../src/sim/bot';
 import { MIN_PER_DAY } from '../src/sim/clock';
 import { TUNING } from '../src/sim/defs';
@@ -212,8 +212,8 @@ describe('photos over whole games', () => {
       expect(g.album.photos.length).toBeGreaterThanOrEqual(4);
       expect(g.album.photos.length).toBeLessThan(PHOTOS.length);
       expect(g.most).toBeLessThanOrEqual(2);
-      // Eleven floors are not enough for the big money.
-      expect(hasPhoto(g.album, 'goldenWeek')).toBe(false);
+      // Eleven floors are not enough for the big money. That takes the rooms that come after topping out.
+      if (g.when.goldenWeek) expect(g.when.goldenWeek - g.topped).toBeGreaterThan(10);
     }
   });
 });

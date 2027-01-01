@@ -8,7 +8,7 @@
 
 import { hourOf } from './clock';
 import { DEFS, TUNING as T } from './defs';
-import { canAddFloor, canMove, moveCost } from './game';
+import { canAddFloor, canMove, canSetRent, moveCost } from './game';
 import { builtFloors, canPlace, COLS, elevatorTop, isRoom, LOBBY_FLOOR, MAX_FLOORS, SHAFT_COL, spareCells, topRoom } from './grid';
 import { allReports, factorValue, moodReport } from './mood';
 import { hasFeature, isUnlocked, kindUnlocked } from './onboarding';
@@ -108,10 +108,11 @@ interface MissionDef {
 
 const RENTS: RentLevel[] = ['low', 'normal', 'high'];
 
-const homes = (s: GameState) => unitsOf(s).filter((u) => u.kind === 'apartment' && u.tenant);
+const isHome = (u: Unit) => DEFS[u.kind].role === 'home';
+const homes = (s: GameState) => unitsOf(s).filter((u) => isHome(u) && u.tenant);
 const tenants = (s: GameState) => unitsOf(s).filter((u) => u.tenant);
 const names = (list: readonly Unit[]) => [...new Set(list.map((u) => u.tenant!.name))];
-const hears = (s: GameState, u: Unit) => u.kind === 'apartment' && factorValue(moodReport(unitsOf(s), u), 'quiet') < 0;
+const hears = (s: GameState, u: Unit) => isHome(u) && factorValue(moodReport(unitsOf(s), u), 'quiet') < 0;
 
 /** Cash in hand now or by this time tomorrow. */
 function purse(s: GameState): number {
@@ -224,7 +225,7 @@ const MISSIONS: Record<MissionId, MissionDef> = {
     can: (s, m) => {
       const want = 2 - (m?.seen.length ?? 0);
       const reports = allReports(unitsOf(s), rideFor(s));
-      const waiting = unitsOf(s).filter((u) => needsTenant(u.kind) && !u.tenant && reports.get(u.id)!.total >= T.happyAt).length;
+      const waiting = unitsOf(s).filter((u) => needsTenant(u.kind) && !u.tenant && !u.vacantUntil && reports.get(u.id)!.total >= T.happyAt).length;
       const more = Math.max(0, want - waiting);
       return more === 0 || roomFor(s, more, !!m, T.happyAt);
     },
@@ -269,7 +270,7 @@ const MISSIONS: Record<MissionId, MissionDef> = {
       if (!hasFeature(s, 'rentDial')) return false;
       const now = targets(s);
       if (m?.seen.length) return true;
-      return tenants(s).some((u) => u.rent !== 'high' && now[u.id] - 10 >= T.happyAt);
+      return tenants(s).some((u) => u.rent !== 'high' && canSetRent(s, u, 'high') && now[u.id] - 10 >= T.happyAt);
     },
     on: (s, m, e) => {
       if (e.type === 'rent') {
@@ -302,7 +303,7 @@ const MISSIONS: Record<MissionId, MissionDef> = {
       const short = three.map((n) => n.replace(/^The | family$/g, ''));
       return { names: three, text: `Find the ${short[0]}, ${short[1]} and ${short[2]} families` };
     },
-    on: (_s, m, e) => (e.type === 'tap' && e.unit.kind === 'apartment' && e.unit.tenant && m.names!.includes(e.unit.tenant.name) ? e.unit.tenant.name : undefined),
+    on: (_s, m, e) => (e.type === 'tap' && isHome(e.unit) && e.unit.tenant && m.names!.includes(e.unit.tenant.name) ? e.unit.tenant.name : undefined),
   },
   firm: {
     type: 'find',
@@ -323,13 +324,13 @@ const MISSIONS: Record<MissionId, MissionDef> = {
     text: 'Find who has lived here longest',
     can: (s) => homes(s).length >= 4 && new Set(homes(s).map((u) => u.tenant!.sinceDay)).size > 1,
     on: (s, _m, e) =>
-      e.type === 'tap' && e.unit.kind === 'apartment' && !!e.unit.tenant && homes(s).every((u) => u.tenant!.sinceDay >= e.unit.tenant!.sinceDay),
+      e.type === 'tap' && isHome(e.unit) && !!e.unit.tenant && homes(s).every((u) => u.tenant!.sinceDay >= e.unit.tenant!.sinceDay),
   },
   happiest: {
     type: 'find',
     text: 'Find the happiest home',
     can: (s) => hasFeature(s, 'moodView') && homes(s).length >= 4 && new Set(homes(s).map((u) => Math.round(u.mood))).size > 1,
-    on: (s, _m, e) => e.type === 'tap' && e.unit.kind === 'apartment' && !!e.unit.tenant && homes(s).every((u) => Math.round(u.mood) <= Math.round(e.unit.mood)),
+    on: (s, _m, e) => e.type === 'tap' && isHome(e.unit) && !!e.unit.tenant && homes(s).every((u) => Math.round(u.mood) <= Math.round(e.unit.mood)),
   },
   noisy: {
     type: 'find',
@@ -340,13 +341,13 @@ const MISSIONS: Record<MissionId, MissionDef> = {
   dinner: {
     type: 'time',
     text: 'Visit a restaurant after 18:00',
-    can: (s) => unitsOf(s).some((u) => u.kind === 'restaurant'),
+    can: (s) => unitsOf(s).some((u) => u.kind === 'restaurant' && !u.closed),
     on: (s, _m, e) => e.type === 'tap' && e.unit.kind === 'restaurant' && hourOf(s.minute) >= 18,
   },
   early: {
     type: 'time',
     text: 'Visit a gym between 06:00 and 08:00',
-    can: (s) => unitsOf(s).some((u) => u.kind === 'gym'),
+    can: (s) => unitsOf(s).some((u) => u.kind === 'gym' && !u.closed),
     on: (s, _m, e) => e.type === 'tap' && e.unit.kind === 'gym' && hourOf(s.minute) >= 6 && hourOf(s.minute) < 8,
   },
   evening: {

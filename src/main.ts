@@ -4,15 +4,15 @@ import './styles.css';
 import { applyAction, chooseAction, type BotAction } from './sim/bot';
 import { award, loadAlbum, openWall, photoDef, saveAlbum, type Moment } from './sim/album';
 import { hourOf } from './sim/clock';
-import { DEFS, TUNING } from './sim/defs';
+import { DEFS, TRAY_TABS, TUNING, type TrayTab } from './sim/defs';
 import {
   boardDue, dayKey, keepsakeLine, loadCard, newTower, note, openBoard, saveCard, stamps, swap, turnPage, type Signal,
 } from './sim/weekly';
-import { addCar, addFloor, advance, canAddFloor, canMove, createGame, demolish, move, moveCost, place, raiseLobby, removeCar, setRent, undoLift, undoLobby, upgradeLift, weeklyGift } from './sim/game';
+import { addCar, addFloor, advance, advertise, canAddFloor, canMove, createGame, demolish, letGo, move, moveCost, place, raiseLobby, removeCar, setRent, undoLift, undoLobby, upgradeLift, weeklyGift } from './sim/game';
 import { builtFloors, canPlace, COLS, elevatorTop, emptyBelowTop, hasRooms, SHAFT_COL, slabAt, suggestSpot, topRoom, unitAt } from './sim/grid';
 import { allReports, factorValue, moodReport } from './sim/mood';
 import { hasFeature, isUnlocked } from './sim/onboarding';
-import { builtCount, findUnit, isGrand, rideFor, unitsOf, upkeepOn } from './sim/queries';
+import { builtCount, findUnit, isGrand, rideFor, roomsInTrouble, shopHopeless, unitsOf, upkeepOn, waitLeft } from './sim/queries';
 import { clearSave, loadGame, saveGame, type KeyValueStore } from './sim/save';
 import type { GameState, MoodReport, PlaceCheck, RentLevel, Unit, UnitKind } from './sim/types';
 import { keepsakeCol, TowerView, type Cell, type Overlay, type PointPhase, type Slot, type TagView } from './render/towerView';
@@ -51,6 +51,14 @@ const NEW_IN_DEMO: Record<string, string> = {
   moodView: 'New: Mood view',
   rentDial: 'New: Rent dial',
   grandLobby: 'New: Grand lobby',
+  daycare: 'New: Daycare',
+  flowers: 'New: Flower shop',
+  hotel: 'New: Hotel',
+  grocery: 'New: Grocery',
+  bookshop: 'New: Bookshop',
+  karaoke: 'New: Karaoke',
+  penthouse: 'New: Penthouse',
+  family: 'New: Family home',
 };
 
 /** Watch-mode pacing, in real seconds. The bot plays like someone thinking, not like a script. */
@@ -89,6 +97,7 @@ async function start(): Promise<void> {
   // What the player is doing right now. None of this is saved.
   let speed = 1;
   let overlay: Overlay = 'none';
+  let tab: TrayTab = 'rooms';
   let mode: 'idle' | 'build' | 'move' = 'idle';
   let kind: UnitKind | null = null;
   let ghost: Cell | null = null;
@@ -115,6 +124,8 @@ async function start(): Promise<void> {
   let hint: HintDef | null = null;
   let dirty = true;
   let wasZoomed = false;
+  /** The room the alert button went to. Leaving it brings the whole tower back. */
+  let closeUpId: number | null = null;
   let lastHour = -1;
   let lastSave = 0;
   let now = 0;
@@ -170,6 +181,8 @@ async function start(): Promise<void> {
   function noSpace(k: UnitKind): string {
     const built = builtFloors(units());
     if (k === 'elevator') return 'Add a floor first.';
+    if (k === 'grocery' && builtCount(state, k) > 0) return 'One grocery per tower.';
+    if (k === 'penthouse') return canAddFloor(state).ok ? 'The top floor is taken. Add a floor.' : 'The top floor is taken.';
     const reached = Math.max(TUNING.elevatorNeededFrom - 1, elevatorTop(units()));
     if (built > reached) return `Take the elevator to floor ${elevatorTop(units()) + 1} first.`;
     return canAddFloor(state).ok ? 'Full up. Add a floor.' : 'Full up for now.';
@@ -205,6 +218,7 @@ async function start(): Promise<void> {
     undo = { id: result.unit.id, until: now + 5 };
     lobbyUndoUntil = 0;
     sound.play('place');
+    if (units().some((u) => u.kind === 'penthouse' && u.floor === result.unit!.floor - 1)) ui.ribbon('The penthouse is not on top any more');
     if (wallOpen) toggleWall(false);
     if (mode === 'idle') selectedId = null;
     if (mode === 'build' && kind && !ghostCheck()?.ok) ghost = suggestSpot(units(), kind) ?? ghost;
@@ -216,6 +230,7 @@ async function start(): Promise<void> {
     if (mode === 'build' && kind === k) return leaveMode();
     mode = 'build';
     kind = k;
+    tab = TRAY_TABS.find((t) => t.kinds.includes(k))?.id ?? tab;
     selectedId = null;
     wallOpen = false;
     ghost = suggestSpot(units(), k) ?? { floor: 2, col: k === 'elevator' ? SHAFT_COL : 0 };
@@ -309,7 +324,7 @@ async function start(): Promise<void> {
   function celebrateLobby(): void {
     sound.play('raise');
     floats = units()
-      .filter((u) => (u.kind === 'apartment' || u.kind === 'office') && u.floor <= 1 + TUNING.reach)
+      .filter((u) => (DEFS[u.kind].role === 'home' || u.kind === 'office') && u.floor <= 1 + TUNING.reach)
       .sort((a, b) => a.floor - b.floor || a.col - b.col)
       .map((u, i) => ({ at: now + 2.1 + i * 0.16, id: u.id, text: `+${TUNING.grandLobby}` }));
   }
@@ -415,6 +430,7 @@ async function start(): Promise<void> {
     bot.pending = action;
     bot.commitAt = bot.clock + BOT.show;
     if (action.type === 'place') {
+      tab = TRAY_TABS.find((t) => t.kinds.includes(action.kind))?.id ?? tab;
       mode = 'build';
       kind = action.kind;
       selectedId = null;
@@ -440,6 +456,10 @@ async function start(): Promise<void> {
       sound.play('place');
     } else if (done && action.type === 'lobby') {
       celebrateLobby();
+    } else if (done && action.type === 'ad') {
+      const unit = findUnit(state, action.id);
+      if (unit) view.floatText(slotOf(unit), 'Ad is up');
+      sound.play('tap');
     } else if (done && action.type === 'rent') {
       const unit = findUnit(state, action.id);
       if (unit) view.floatText(slotOf(unit), action.level === 'high' ? 'Rent up' : action.level === 'low' ? 'Rent down' : 'Rent normal');
@@ -489,7 +509,7 @@ async function start(): Promise<void> {
     if (own && !['menu', 'music', 'sfx', 'speed', 'view', 'fit', 'watch', 'unwatch'].includes(name)) return;
     if (!['menu', 'reset', 'music', 'sfx'].includes(name)) menuOpen = false;
     // Placing, undoing and demolishing have their own sounds; everything else gets a soft tick.
-    if (!['place', 'undo', 'demolish', 'sfx', ...(arg === 'floor' ? ['pick'] : []), 'addCar', 'removeCar', 'upgradeLift', 'undoLift', 'raiseLobby'].includes(name)) sound.play('tap');
+    if (!['place', 'undo', 'demolish', 'sfx', ...(arg === 'floor' ? ['pick'] : []), 'addCar', 'removeCar', 'upgradeLift', 'undoLift', 'raiseLobby', 'advertise'].includes(name)) sound.play('tap');
     switch (name) {
       case 'pick':
         pick(arg as UnitKind);
@@ -570,11 +590,45 @@ async function start(): Promise<void> {
         break;
       case 'rent':
         if (selectedId !== null) {
-          const from = selected()?.rent ?? 'normal';
-          setRent(state, selectedId, arg as RentLevel);
+          const unit = selected();
+          const from = unit?.rent ?? 'normal';
+          const helped = unit?.trouble?.kind === 'late';
+          if (!setRent(state, selectedId, arg as RentLevel)) break;
+          if (helped && unit && !unit.trouble) {
+            view.floatText(slotOf(unit), 'Thank you!');
+            sound.play('movein');
+          }
           tell({ type: 'rent', id: selectedId, from, to: arg as RentLevel });
         }
         break;
+      case 'letGo':
+        if (selectedId !== null) letGo(state, selectedId);
+        break;
+      case 'advertise': {
+        const unit = selected();
+        const ok = !!unit && advertise(state, unit.id).ok;
+        if (ok && unit) view.floatText(slotOf(unit), 'Ad is up');
+        sound.play(ok ? 'place' : 'deny');
+        break;
+      }
+      case 'tab':
+        tab = arg as TrayTab;
+        if (mode === 'build') leaveMode();
+        break;
+      case 'alert': {
+        // Tap again for the next one.
+        const list = roomsInTrouble(state);
+        if (!list.length) break;
+        const next = list[(list.findIndex((u) => u.id === selectedId) + 1) % list.length];
+        if (mode !== 'idle') leaveMode();
+        if (wallOpen) toggleWall(false);
+        view.focus(slotOf(next));
+        closeUpId = next.id;
+        selectedId = next.id;
+        confirmDemolishUntil = 0;
+        flash = { slot: slotOf(next), until: now + 3 };
+        break;
+      }
       case 'addCar':
         sound.play(addCar(state).ok ? 'place' : 'deny');
         break;
@@ -668,8 +722,8 @@ async function start(): Promise<void> {
   const save = () => {
     if (!own) saveGame(state, store);
   };
-  /** A new player who has not met the speed buttons yet does not get them from the bot's game. */
-  const speedShown = () => hasFeature(own?.state ?? state, 'speed');
+  /** Watching always comes with speed buttons. That speed is the bot's: the player's own comes back with their game. */
+  const speedShown = () => !!own || hasFeature(state, 'speed');
   window.addEventListener('pagehide', save);
   document.addEventListener('visibilitychange', () => {
     if (document.hidden) save();
@@ -701,6 +755,31 @@ async function start(): Promise<void> {
           if (e.type === 'moveout') view.tenants(unit, false);
         }
         sound.play(e.type);
+        if (e.type === 'notice') hints.enqueue('alert', state);
+        else if (unit?.vacantUntil) hints.enqueue('vacant', state);
+      } else if (e.type === 'shop') {
+        const unit = findUnit(state, e.unitId);
+        const words = { slow: 'Business is slow', shut: 'Closed down', saved: 'Busy again', open: 'Open again' }[e.what];
+        const good = e.what === 'saved' || e.what === 'open';
+        if (unit) view.floatText(slotOf(unit), words, good);
+        sound.play(e.what === 'slow' ? 'notice' : e.what === 'shut' ? 'moveout' : 'movein');
+        if (e.what === 'slow') hints.enqueue('alert', state);
+      } else if (e.type === 'trouble') {
+        const unit = findUnit(state, e.unitId);
+        const left = e.what === 'broke' || e.what === 'outgrew';
+        const words = { late: 'Cannot pay', paid: `Paid up +${short(e.amount)}`, broke: 'Could not pay', grow: 'Needs more space', grew: 'Took a second office', outgrew: `Moved on +${short(e.amount)}` }[e.what];
+        if (unit) {
+          view.floatText(slotOf(unit), words, e.what === 'paid' || e.what === 'grew' || e.what === 'outgrew');
+          if (left) view.tenants(unit, false);
+          if (e.what === 'grew') {
+            view.tenants(unit, true);
+            // The firm has moved in, so the office is no longer a fresh build to take back.
+            if (undo?.id === unit.id) undo = null;
+          }
+        }
+        sound.play(left ? 'moveout' : e.what === 'paid' || e.what === 'grew' ? 'movein' : 'notice');
+        if (e.what === 'late' || e.what === 'grow') hints.enqueue('alert', state);
+        if (left) hints.enqueue('vacant', state);
       } else if (e.type === 'unlock' && own) {
         // In the bot's game an unlock is one quiet line, and the bot takes a moment before using it.
         const line = NEW_IN_DEMO[e.step];
@@ -764,9 +843,15 @@ async function start(): Promise<void> {
     const noiseKnown = isUnlocked(state, 'noise');
 
     for (const u of all) {
-      if (u.tenant && u.noticeDays > 0) {
-        tags.push({ ...slotOf(u), text: `Leaving ${u.noticeDays}d`, tone: 'bad', badge: true });
-      } else if (noiseKnown && u.kind === 'apartment' && u.tenant && factorValue(reports.get(u.id) ?? null, 'quiet') <= -TUNING.noisyAt) {
+      if (u.noticeDays > 0) {
+        tags.push({ ...slotOf(u), text: `${u.tenant ? 'Leaving' : 'Closing'} ${u.noticeDays}d`, tone: 'bad', badge: true });
+      } else if (u.trouble) {
+        tags.push({ ...slotOf(u), text: `${u.trouble.kind === 'late' ? 'Cannot pay' : 'Needs space'} ${u.trouble.days}d`, tone: 'bad', badge: true });
+      } else if (u.closed) {
+        tags.push({ ...slotOf(u), text: 'Shut', tone: shopHopeless(u) ? 'bad' : 'note', badge: true });
+      } else if (waitLeft(state, u) > 0) {
+        tags.push({ ...slotOf(u), text: u.advert ? 'Ad up' : 'Empty', tone: 'note', badge: true });
+      } else if (noiseKnown && DEFS[u.kind].role === 'home' && u.tenant && factorValue(reports.get(u.id) ?? null, 'quiet') <= -TUNING.noisyAt) {
         tags.push({ ...slotOf(u), text: 'zz', tone: 'note', badge: true });
       }
     }
@@ -853,7 +938,8 @@ async function start(): Promise<void> {
       confirmReset: now < confirmResetUntil,
       musicOn: sound.musicOn,
       sfxOn: sound.sfxOn,
-      zoomed: view.zoomed,
+      zoomed: view.zoomed && closeUpId === null,
+      tab,
       lobbyName: card.open ? (album.open ? 'This week and photos' : 'This week') : album.open ? 'Lobby photos' : '',
       wall: wallOpen
         ? {
@@ -939,6 +1025,10 @@ async function start(): Promise<void> {
       }
     }
 
+    if (closeUpId !== null && (selectedId !== closeUpId || mode !== 'idle')) {
+      closeUpId = null;
+      view.resetView();
+    }
     if (view.zoomed !== wasZoomed) {
       wasZoomed = view.zoomed;
       dirty = true;

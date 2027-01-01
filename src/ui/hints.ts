@@ -1,15 +1,15 @@
 // Subtle guidance. One hint at a time, spaced out, never repeated, and never in the way:
 // hints do not take input and nothing waits for them.
 
-import { TUNING } from '../sim/defs';
+import { DEFS, TUNING } from '../sim/defs';
 import { builtFloors, canPlace, COLS, elevatorTop, emptyBelowTop, SHAFT_COL, spareCells } from '../sim/grid';
 import { factorValue, moodReport } from '../sim/mood';
-import { builtCount, isGrand, towerOf, unitsOf } from '../sim/queries';
+import { builtCount, isGrand, roomsInTrouble, towerOf, unitsOf } from '../sim/queries';
 import type { GameState, Unit, UnitKind } from '../sim/types';
 import type { Overlay, Slot } from '../render/towerView';
 
 /** Where a hint appears: a line under the top bar, or a small pill pointing at a control. */
-export type Anchor = 'line' | 'place' | 'clock' | `view:${'noise' | 'mood'}` | `build:${UnitKind}`;
+export type Anchor = 'line' | 'place' | 'clock' | 'alert' | `view:${'noise' | 'mood'}` | `build:${UnitKind}`;
 
 export interface HintContext {
   /** Is a room in hand, being placed or moved? */
@@ -45,7 +45,7 @@ function slotOf(u: Unit | undefined, width: number): Slot | null {
 
 function noisyHome(state: GameState): Unit | undefined {
   const units = unitsOf(state);
-  return units.find((u) => u.kind === 'apartment' && factorValue(moodReport(units, u), 'quiet') <= -TUNING.noisyAt);
+  return units.find((u) => DEFS[u.kind].role === 'home' && factorValue(moodReport(units, u), 'quiet') <= -TUNING.noisyAt);
 }
 
 const built = (kind: UnitKind) => (c: HintContext) => builtCount(c.state, kind) > 0;
@@ -204,6 +204,27 @@ export const HINTS: Record<string, HintDef> = {
     done: (c) => c.wallOpen,
     pulse: () => ({ floor: 1, col: SHAFT_COL - 1, width: 1 }),
   },
+  // Each kind of trouble is explained once, when it first happens to somebody.
+  alert: { id: 'alert', text: 'Someone needs you. Tap to go there', anchor: 'alert', ttl: 16, done: (c) => roomsInTrouble(c.state).length === 0 || roomsInTrouble(c.state).some((u) => u.id === c.selectedId) },
+  vacant: {
+    id: 'vacant',
+    text: 'New people take a few days to come. An ad is faster',
+    anchor: 'line',
+    ttl: 16,
+    done: (c) => !unitsOf(c.state).some((u) => u.vacantUntil && !u.advert),
+    pulse: (c) => {
+      const u = unitsOf(c.state).find((v) => v.vacantUntil && !v.advert);
+      return slotOf(u, u ? DEFS[u.kind].width : 1);
+    },
+  },
+  daycare: { id: 'daycare', text: 'New: Daycare. Homes love it, offices hear it', anchor: 'build:daycare', ttl: 14, done: built('daycare') },
+  flowers: { id: 'flowers', text: 'New: Flower shop. Grows best near a sky garden', anchor: 'build:flowers', ttl: 14, done: built('flowers') },
+  hotel: { id: 'hotel', text: 'New: Hotel. Count the lit windows each night', anchor: 'build:hotel', ttl: 14, done: built('hotel') },
+  grocery: { id: 'grocery', text: 'New: Grocery. Close to the street is best', anchor: 'build:grocery', ttl: 14, done: built('grocery') },
+  bookshop: { id: 'bookshop', text: 'New: Bookshop. Wants quiet, and a café', anchor: 'build:bookshop', ttl: 14, done: built('bookshop') },
+  karaoke: { id: 'karaoke', text: 'New: Karaoke. Restaurants cheer, homes do not', anchor: 'build:karaoke', ttl: 14, done: built('karaoke') },
+  penthouse: { id: 'penthouse', text: 'New: Penthouse. The very top, or nothing', anchor: 'build:penthouse', ttl: 14, done: built('penthouse') },
+  family: { id: 'family', text: 'New: Family home. Loves a daycare, hates noise', anchor: 'build:family', ttl: 14, done: built('family') },
   toppedOut: { id: 'toppedOut', text: 'Tower 1 topped out. Ten more plots are waiting', anchor: 'line', ttl: 12, done: () => false },
 };
 
@@ -229,6 +250,14 @@ export const STEP_HINTS: Record<string, string[]> = {
   toppedOut: ['toppedOut'],
   album: ['album'],
   grandLobby: ['grandLobby'],
+  daycare: ['daycare'],
+  flowers: ['flowers'],
+  hotel: ['hotel'],
+  grocery: ['grocery'],
+  bookshop: ['bookshop'],
+  karaoke: ['karaoke'],
+  penthouse: ['penthouse'],
+  family: ['family'],
 };
 
 /** Hints wait at least this many seconds between one starting and the next. */

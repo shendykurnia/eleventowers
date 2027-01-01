@@ -1,8 +1,8 @@
 // How a unit feels about where it is. Homes and offices get a mood made of four lines
 // (Quiet, View, Access, Nearby); businesses get a score from their customers and their spot.
 
-import { DEFS, RENT, TUNING as T, ELEVATORS } from './defs';
-import { COLS, SHAFT_COL, gap, hasElevator, overlap, rightOf } from './grid';
+import { DEFS, HOMES, RENT, TUNING as T, ELEVATORS } from './defs';
+import { builtFloors, COLS, SHAFT_COL, gap, hasElevator, overlap, rightOf } from './grid';
 import type { MoodFactor, MoodReport, Period, Unit, UnitKind } from './types';
 
 export interface Heard {
@@ -12,7 +12,7 @@ export interface Heard {
 
 function emits(u: Unit, period: Period): boolean {
   const n = DEFS[u.kind].noise;
-  return !!n && (period === 'day' ? n.day : n.evening);
+  return !!n && !u.closed && (period === 'day' ? n.day : n.evening);
 }
 
 /** A sky garden on a floor between the two stops sound that would pass through it. */
@@ -60,8 +60,9 @@ function where(source: Unit, floor: number): string {
   return d > 0 ? `${d} floors up` : `${-d} floors down`;
 }
 
-function inReach(units: readonly Unit[], self: Unit, kinds: UnitKind[]): Unit[] {
-  return units.filter((u) => u.id !== self.id && kinds.includes(u.kind) && Math.abs(u.floor - self.floor) <= T.reach);
+/** Rooms of these kinds close enough to matter. A shop with its shutters down is no use to anyone. */
+function inReach(units: readonly Unit[], self: Unit, kinds: UnitKind[], reach: number = T.reach): Unit[] {
+  return units.filter((u) => u.id !== self.id && !u.closed && kinds.includes(u.kind) && Math.abs(u.floor - self.floor) <= reach);
 }
 
 function nearest(list: Unit[], self: Unit): Unit {
@@ -82,8 +83,9 @@ function capitalise(text: string): string {
 }
 
 function quietFactor(units: readonly Unit[], u: Unit): MoodFactor {
-  const home = DEFS[u.kind].role === 'home';
-  const weight = home ? T.homeHearsEvening : T.officeHearsDay;
+  // Homes and hotels sleep in the evening. Offices and bookshops need to think by day.
+  const home = DEFS[u.kind].role === 'home' || u.kind === 'hotel';
+  const weight = u.kind === 'family' ? T.familyHears : home || u.kind === 'bookshop' ? T.homeHearsEvening : T.officeHearsDay;
   const heard = noiseAt(units, u.floor, u.col, rightOf(u), home ? 'evening' : 'day', u.id)
     .map((h) => ({ source: h.source, amount: Math.round(h.amount * weight) }))
     .filter((h) => h.amount > 0)
@@ -93,8 +95,8 @@ function quietFactor(units: readonly Unit[], u: Unit): MoodFactor {
     return {
       key: 'quiet',
       label: 'Quiet',
-      detail: home ? 'Peaceful evenings' : 'Nothing loud in work hours',
-      value: home ? T.peaceful : 0,
+      detail: home ? 'Peaceful evenings' : u.kind === 'bookshop' ? 'Peaceful days' : 'Nothing loud in work hours',
+      value: home || u.kind === 'bookshop' ? T.peaceful : 0,
       sources: [],
     };
   }
@@ -102,7 +104,7 @@ function quietFactor(units: readonly Unit[], u: Unit): MoodFactor {
   return {
     key: 'quiet',
     label: 'Quiet',
-    detail: `${capitalise(listText(names))}, ${home ? 'in the evening' : 'in work hours'}`,
+    detail: `${capitalise(listText(names))}, ${home ? 'in the evening' : u.kind === 'bookshop' ? 'by day' : 'in work hours'}`,
     value: -Math.min(T.quietCap, total),
     sources: heard.map((h) => ({ id: h.source.id, value: -h.amount, label: `${DEFS[h.source.kind].noise!.label} noise` })),
   };
@@ -124,7 +126,7 @@ export function elevatorLoad(units: readonly Unit[]): number {
   let load = 0;
   for (const u of units) {
     const role = DEFS[u.kind].role;
-    if ((role === 'home' || role === 'work' || role === 'business') && hasElevator(units, u.floor)) load += 1;
+    if ((role === 'home' || role === 'work' || role === 'business') && !u.closed && hasElevator(units, u.floor)) load += u.kind === 'hotel' ? T.hotelLoad : 1;
   }
   return load;
 }
@@ -182,7 +184,17 @@ function nearbyFactor(units: readonly Unit[], u: Unit): MoodFactor {
     names.push(name);
   };
   add(['cafe', 'restaurant'], home ? T.homeFood : T.officeFood, home ? 'food' : 'lunch');
-  if (home) add(['garden'], T.homeGarden, 'a garden');
+  if (home && sources.length === 0) {
+    // A grocery feeds homes from further away than a café does.
+    const shop = inReach(units, u, ['grocery'], T.groceryReach);
+    if (shop.length) {
+      sources.push({ id: shop[0].id, value: T.homeFood, label: 'groceries' });
+      names.push('groceries');
+    }
+  }
+  const family = u.kind === 'family';
+  if (home) add(['garden'], family ? T.familyGarden : T.homeGarden, 'a garden');
+  if (home) add(['daycare'], family ? T.familyDaycare : T.homeDaycare, 'a daycare');
   add(['gym'], home ? T.homeGym : T.officeGym, 'a gym');
   // Either wing of the lobby will do; the one below this room gets the credit.
   const lobby = inReach(units, u, ['lobby']).filter((l) => l.grand);
@@ -194,10 +206,17 @@ function nearbyFactor(units: readonly Unit[], u: Unit): MoodFactor {
   return {
     key: 'nearby',
     label: 'Nearby',
-    detail: names.length ? `${capitalise(listText(names))} within ${T.reach} floors` : 'Nothing close by',
+    detail: names.length ? `${capitalise(listText(names))} ${names.includes('groceries') ? 'close by' : `within ${T.reach} floors`}` : 'Nothing close by',
     value: sources.reduce((a, s) => a + s.value, 0),
     sources,
   };
+}
+
+/** A penthouse is only a penthouse with nothing above it. */
+function topFactor(units: readonly Unit[], u: Unit): MoodFactor {
+  const top = builtFloors(units);
+  const on = u.floor >= top;
+  return { key: 'top', label: 'Top floor', detail: on ? 'Nothing above but sky' : `Not the top any more: floor ${top} is`, value: on ? 0 : -T.notOnTop, sources: [] };
 }
 
 function rentFactor(u: Unit): MoodFactor {
@@ -216,12 +235,20 @@ function rivalsFactor(units: readonly Unit[], u: Unit): MoodFactor {
   };
 }
 
-function customersFactor(units: readonly Unit[], u: Unit, kinds: UnitKind[], each: number, max: number, word: string): MoodFactor {
+/** Something a shop gets from having one certain kind of room close by. */
+function friendFactor(units: readonly Unit[], u: Unit, kinds: UnitKind[], value: number, label: string, word: string): MoodFactor {
   const found = inReach(units, u, kinds);
+  if (!found.length) return { key: 'nearby', label: 'Nearby', detail: `No ${word} within ${T.reach} floors`, value: 0, sources: [] };
+  const one = nearest(found, u);
+  return { key: 'nearby', label: 'Nearby', detail: `${DEFS[one.kind].name} ${where(one, u.floor)}`, value, sources: [{ id: one.id, value, label }] };
+}
+
+function customersFactor(units: readonly Unit[], u: Unit, kinds: UnitKind[], each: number, max: number, word: string, reach: number = T.reach): MoodFactor {
+  const found = inReach(units, u, kinds, reach);
   return {
     key: 'customers',
     label: 'Customers',
-    detail: found.length ? `${plural(found.length, word)} within ${T.reach} floors` : `No ${word}s within ${T.reach} floors`,
+    detail: found.length ? `${plural(found.length, word)} within ${reach} floors` : `No ${word}s within ${reach} floors`,
     value: each * Math.min(max, found.length),
     sources: [],
   };
@@ -245,7 +272,7 @@ function businessFactors(units: readonly Unit[], u: Unit): { base: number; facto
     return {
       base: T.restaurantBase,
       factors: [
-        customersFactor(units, u, ['apartment'], T.restaurantPerHome, T.restaurantMaxHomes, 'home'),
+        customersFactor(units, u, HOMES, T.restaurantPerHome, T.restaurantMaxHomes, 'home'),
         { ...view, value: view.value * T.restaurantPerView },
         {
           key: 'terrace',
@@ -254,13 +281,65 @@ function businessFactors(units: readonly Unit[], u: Unit): { base: number; facto
           value: garden ? T.restaurantTerrace : 0,
           sources: garden ? [{ id: garden.id, value: T.restaurantTerrace, label: 'terrace' }] : [],
         },
+        friendFactor(units, u, ['karaoke'], T.restaurantKaraoke, 'karaoke crowd', 'karaoke'),
+        rivalsFactor(units, u),
+      ],
+    };
+  }
+  if (u.kind === 'daycare') {
+    return { base: T.daycareBase, factors: [customersFactor(units, u, HOMES, T.daycarePerHome, T.daycareMaxHomes, 'home'), rivalsFactor(units, u)] };
+  }
+  if (u.kind === 'flowers') {
+    return {
+      base: T.flowersBase,
+      factors: [
+        friendFactor(units, u, ['garden'], T.flowersGarden, 'fresh flowers', 'sky garden'),
+        customersFactor(units, u, HOMES, T.flowersPerHome, T.flowersMaxHomes, 'home'),
+        rivalsFactor(units, u),
+      ],
+    };
+  }
+  if (u.kind === 'hotel') {
+    const view = viewFactor(u);
+    return {
+      base: T.hotelBase,
+      factors: [{ ...view, value: view.value * T.hotelPerView }, quietFactor(units, u), friendFactor(units, u, ['cafe', 'restaurant'], T.hotelFood, 'food', 'food'), rivalsFactor(units, u)],
+    };
+  }
+  if (u.kind === 'grocery') {
+    const low = u.floor <= T.groceryLowFloor;
+    return {
+      base: T.groceryBase,
+      factors: [
+        customersFactor(units, u, HOMES, T.groceryPerHome, T.groceryMaxHomes, 'home', T.groceryReach),
+        { key: 'spot', label: 'Spot', detail: low ? 'Close to the street' : 'Far from the street', value: low ? T.groceryLow : 0, sources: [] },
+      ],
+    };
+  }
+  if (u.kind === 'bookshop') {
+    return {
+      base: T.bookshopBase,
+      factors: [
+        quietFactor(units, u),
+        friendFactor(units, u, ['cafe'], T.bookshopCafe, 'coffee and a book', 'café'),
+        customersFactor(units, u, [...HOMES, 'office'], T.bookshopPerVisitor, T.bookshopMaxVisitors, 'neighbour'),
+        rivalsFactor(units, u),
+      ],
+    };
+  }
+  if (u.kind === 'karaoke') {
+    return {
+      base: T.karaokeBase,
+      factors: [
+        friendFactor(units, u, ['restaurant'], T.karaokeRestaurant, 'dinner crowd', 'restaurant'),
+        customersFactor(units, u, [...HOMES, 'office'], T.karaokePerGuest, T.karaokeMaxGuests, 'neighbour'),
         rivalsFactor(units, u),
       ],
     };
   }
   return {
     base: T.gymBase,
-    factors: [customersFactor(units, u, ['apartment', 'office'], T.gymPerMember, T.gymMaxMembers, 'home or office'), rivalsFactor(units, u)],
+    factors: [customersFactor(units, u, [...HOMES, 'office'], T.gymPerMember, T.gymMaxMembers, 'neighbour'), rivalsFactor(units, u)],
   };
 }
 
@@ -275,6 +354,7 @@ export function moodReport(units: readonly Unit[], u: Unit, ride: Ride = PLAIN_R
   let factors: MoodFactor[];
   if (role === 'home') {
     factors = [quietFactor(units, u), viewFactor(u), accessFactor(units, u, ride), nearbyFactor(units, u), rentFactor(u)];
+    if (u.kind === 'penthouse') factors.unshift(topFactor(units, u));
   } else if (role === 'work') {
     factors = [quietFactor(units, u), accessFactor(units, u, ride), nearbyFactor(units, u), rentFactor(u)];
   } else if (role === 'business') {

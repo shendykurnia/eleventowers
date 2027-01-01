@@ -11,12 +11,20 @@ Things decided on but not built yet. Newest thinking at the top of each section.
 
 ## Waiting for a decision
 
-- **What is a happier resident worth?** (discussed 2026-12-31, nothing built.) Measured:
-  low rent beats normal rent only for tenants near leaving (mood 24 to 34); above that it
-  just costs $50 to $560 a day. High rent pays best above mood 50. Proposal: make happiness
-  a goal, not income. One of the three Stars becomes "Make every neighbour smile for three
-  nights", the rent buttons show the face and the daily cash of each choice, and the hint
-  says "Lower rent cheers people up".
+- **What is a happier resident worth?** (discussed 2026-12-31.) Partly answered 2027-01-01:
+  a happy tenant on a fair rent never falls behind, and a happy firm may grow into a second
+  office. Still open: whether happiness should also be a goal. Proposal: one of the three
+  Stars becomes "Make every neighbour smile for three nights", and the rent buttons show the
+  face and the daily cash of each choice.
+- **Lower High rent from +25% to about +15%?** (designer review, 2027-01-01.) High rent for
+  everyone is still the best plan even with late payers: about $180k a day against $158k.
+  Ignoring every trouble costs only 1 to 2%.
+- **Bad luck for good shops too?** Only badly placed shops ever shut. A well placed one
+  never has a problem.
+- **The grocery** wants floors 2 and 3 but arrives around day 20, when they are full.
+  Bring it earlier, or drop that wish.
+- **Should the bot's game survive a reload?** Today it starts over; only the player's own
+  tower is saved.
 
 ## Next, in this order (gameplay expert's ranking, 2026-12-29)
 
@@ -33,9 +41,6 @@ Things decided on but not built yet. Newest thinking at the top of each section.
 
 Worth building while the tower still fits one screen:
 
-- An alert chip in the top bar ("! 2"), shown only while a tenant has given notice. A
-  tap glides to the worst room, selects it and opens its inspector; tap again for the
-  next.
 - Picking a build card while zoomed in returns to the whole tower if the suggested
   spot is off screen.
 

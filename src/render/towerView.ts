@@ -123,6 +123,14 @@ const BODY: Record<UnitKind, number> = {
   garden: 0x24513a,
   stairs: 0x56638f,
   kiosk: 0x7a5aa6,
+  daycare: 0x2f8a7d,
+  flowers: 0xa8527f,
+  hotel: 0x6a4a86,
+  grocery: 0x4f7f3a,
+  bookshop: 0x6b4a32,
+  karaoke: 0x54307e,
+  penthouse: 0x8a6a2c,
+  family: 0x2b6a94,
 };
 
 /** Elevator cars: amber for standard, teal for express, white for sky. */
@@ -143,6 +151,14 @@ const LIT: Record<UnitKind, number> = {
   garden: 0x6fcf86,
   stairs: 0xc3cdea,
   kiosk: 0xffd98a,
+  daycare: 0xfff0b8,
+  flowers: 0xffe0ee,
+  hotel: 0xffdf9e,
+  grocery: 0xf2ffd9,
+  bookshop: 0xffe3b0,
+  karaoke: 0xff8be0,
+  penthouse: 0xffe9b0,
+  family: 0xf7c873,
 };
 
 /** Hours when a unit's windows glow. */
@@ -156,6 +172,23 @@ const LIGHTS: Partial<Record<UnitKind, HourWindow[]>> = {
   cafe: [{ from: 7, to: 18 }],
   restaurant: [{ from: 11, to: 23 }],
   gym: [{ from: 6, to: 22 }],
+  daycare: [{ from: 7, to: 18 }],
+  flowers: [{ from: 8, to: 19 }],
+  hotel: [
+    { from: 17, to: 24 },
+    { from: 6, to: 8 },
+  ],
+  grocery: [{ from: 8, to: 22 }],
+  bookshop: [{ from: 9, to: 20 }],
+  karaoke: [{ from: 18, to: 24 }],
+  penthouse: [
+    { from: 17, to: 24 },
+    { from: 6, to: 9 },
+  ],
+  family: [
+    { from: 17, to: 22 },
+    { from: 6, to: 8 },
+  ],
 };
 
 const SKY: [number, number][] = [
@@ -249,6 +282,8 @@ export class TowerView {
   private pinch: { dist: number; zoom: number; mx: number; my: number } | null = null;
   /** True while the camera is gliding back to the whole-tower view. */
   private homing = false;
+  /** A room the camera stays close to until the player moves it or goes back. */
+  private closeUp: Slot | null = null;
   /** How far the lobby's ceiling has been raised, 0 to 1. Below 0: take whatever the scene says, without the show. */
   private raised = -1;
 
@@ -322,6 +357,7 @@ export class TowerView {
 
   /** Glides back to the view that fits the whole tower. */
   resetView(): void {
+    this.closeUp = null;
     if (this.reducedMotion) {
       this.zoom = 1;
       this.panX = 0;
@@ -329,6 +365,12 @@ export class TowerView {
     } else {
       this.homing = this.zoom > 1.001;
     }
+  }
+
+  /** Glides in on one room, wherever it is. */
+  focus(slot: Slot): void {
+    this.homing = false;
+    this.closeUp = slot;
   }
 
   setInsets(insets: Insets): void {
@@ -362,6 +404,14 @@ export class TowerView {
     const worldW = TOWER_W + 84;
     const worldH = floors * FLOOR_H + getLobbyRise() + 30;
     const fit = Math.min(availW / worldW, availH / worldH, 2.2);
+    if (this.closeUp) {
+      // Close enough to read its badge, with the room in the middle of what the panels leave free.
+      const c = this.closeUp;
+      this.zoom = Math.max(1, Math.min(3, 1.15 / fit));
+      const z = fit * this.zoom;
+      this.panX = (TOWER_W / 2 - unitX(c.col) - (c.width * CELL_W) / 2) * z;
+      this.panY = 30 * z - availH / 2 - (floorY(c.floor) + floorH(c.floor) / 2) * z;
+    }
     const s = fit * this.zoom;
 
     if (this.zoom <= 1.001) {
@@ -392,6 +442,7 @@ export class TowerView {
     };
     el.addEventListener('pointerdown', (e) => {
       this.homing = false;
+      this.closeUp = null;
       const p = local(e);
       this.pointers.set(e.pointerId, { x: p.x, y: p.y, sx: p.x, sy: p.y, moved: false });
       try {
@@ -454,6 +505,7 @@ export class TowerView {
       (e) => {
         e.preventDefault();
         this.homing = false;
+        this.closeUp = null;
         this.zoom = Math.max(1, Math.min(3, this.zoom * Math.exp(-e.deltaY * 0.0015)));
       },
       { passive: false },
@@ -578,7 +630,8 @@ export class TowerView {
     for (const u of units) {
       if (u.kind === 'floor') continue;
       const alpha = u.id === scene.liftedId ? 0.3 : 1;
-      this.drawUnit(g, u.kind, unitX(u.col), floorY(u.floor), this.windowColor(u, hourInt, day), alpha, floorH(u.floor));
+      this.drawUnit(g, u.kind, unitX(u.col), floorY(u.floor), this.windowColor(u, hourInt, day), alpha, floorH(u.floor), u);
+      if (u.closed) this.drawShutters(g, u);
     }
 
     if (getLobbyRise() > 0) this.drawGrandLobby(g, units);
@@ -706,7 +759,7 @@ export class TowerView {
     if (u.kind === 'garden') return mix(0x3f8f58, LIT.garden, day);
     if (u.kind === 'stairs') return mix(0x8e9bc4, LIT.stairs, day);
     if (u.kind === 'kiosk') return LIT.kiosk;
-    if (needsTenant(u.kind) && !u.tenant) return COLOR.glassDark;
+    if (u.closed || (needsTenant(u.kind) && !u.tenant)) return COLOR.glassDark;
     const lights = LIGHTS[u.kind] ?? [];
     if (lights.some((w) => inWindow(hour, w))) return LIT[u.kind];
     return mix(COLOR.glassDark, COLOR.glassDay, day);
@@ -730,7 +783,7 @@ export class TowerView {
     }
   }
 
-  private drawUnit(g: Graphics, kind: UnitKind, x: number, y: number, glass: number, alpha: number, h = FLOOR_H): void {
+  private drawUnit(g: Graphics, kind: UnitKind, x: number, y: number, glass: number, alpha: number, h = FLOOR_H, unit?: Unit): void {
     const cells = DEFS[kind].width;
     const w = cells * CELL_W - 2;
     g.roundRect(x, y + 1, w, h - 2, 2).fill({ color: BODY[kind], alpha });
@@ -761,6 +814,53 @@ export class TowerView {
           g.rect(cx + 13, top + 20, 2, 12).fill({ color: 0x1a3a29, alpha });
           g.circle(cx + 14, top + 15, 7.5).fill({ color: glass, alpha });
           break;
+        case 'daycare': {
+          // Round windows, and blocks along the sill.
+          g.circle(cx + 14, top + 14, 7).fill({ color: glass, alpha });
+          const blocks = [0xff7a6b, 0xf6b94b, 0x8fb8ff];
+          for (let i = 0; i < 3; i++) g.rect(cx + 4 + i * 7, top + 25, 6, 6).fill({ color: blocks[(i + c) % 3], alpha });
+          break;
+        }
+        case 'flowers':
+          g.rect(cx + 4, top + 7, 21, 13).fill({ color: glass, alpha });
+          g.rect(cx + 3, top + 27, 23, 5).fill({ color: 0x5d3a24, alpha });
+          for (let i = 0; i < 4; i++) g.circle(cx + 6 + i * 5.6, top + 24, 3).fill({ color: [0xff8fb8, 0xfff0b8, 0xff7a6b, 0xc49bff][(i + c) % 4], alpha });
+          break;
+        case 'hotel': {
+          // One window to a room. Only the rooms taken tonight are lit.
+          const dark = unit?.guests !== undefined && c >= unit.guests;
+          g.rect(cx + 7, top + 8, 15, 15).fill({ color: dark ? COLOR.glassDark : glass, alpha });
+          g.rect(cx + 7, top + 24.5, 15, 2).fill({ color: 0xf6b94b, alpha });
+          break;
+        }
+        case 'grocery':
+          for (let i = 0; i < 4; i++) g.rect(cx + 1 + i * 6.8, top + 4, 6.8, 5).fill({ color: i % 2 ? 0xf6efe0 : 0x7fc25a, alpha });
+          g.rect(cx + 4, top + 11, 21, 12).fill({ color: glass, alpha });
+          for (let i = 0; i < 3; i++) g.circle(cx + 7.5 + i * 7, top + 28, 3).fill({ color: [0xe2574c, 0xf6b94b, 0x8fd06a][(i + c) % 3], alpha });
+          break;
+        case 'bookshop':
+          g.rect(cx + 4, top + 7, 21, 23).fill({ color: glass, alpha });
+          for (let row = 0; row < 2; row++) {
+            for (let i = 0; i < 5; i++) g.rect(cx + 5.5 + i * 3.8, top + 9 + row * 11, 2.8, 8).fill({ color: [0x8a3b3b, 0x2f5d7c, 0x3f7a4f, 0xb98248, 0x5d3a7a][(i + row + c) % 5], alpha });
+          }
+          break;
+        case 'karaoke':
+          g.rect(cx + 4, top + 8, 21, 14).fill({ color: glass, alpha });
+          g.circle(cx + 11, top + 29, 2.4).fill({ color: 0xffe98a, alpha });
+          g.rect(cx + 12.4, top + 20, 1.5, 9).fill({ color: 0xffe98a, alpha });
+          g.rect(cx + 12.4, top + 20, 6, 2.2).fill({ color: 0xffe98a, alpha });
+          break;
+        case 'penthouse':
+          // Glass from floor to ceiling, and a railing.
+          g.rect(cx + 2, top + 4, 25, 25).fill({ color: glass, alpha });
+          g.rect(cx + 14, top + 4, 1, 25).fill({ color: BODY.penthouse, alpha });
+          g.rect(cx + 1, top + 25, 27, 1.6).fill({ color: 0xf2f5ff, alpha });
+          break;
+        case 'family':
+          g.rect(cx + 7, top + 9, 15, 13).fill({ color: glass, alpha });
+          g.rect(cx + 14, top + 9, 1.2, 13).fill({ color: BODY.family, alpha });
+          g.rect(cx + 7, top + 23, 15, 3).fill({ color: 0x6fcf86, alpha });
+          break;
         case 'kiosk':
           // A striped awning over a lit counter.
           g.rect(cx + 4, top + 15, 20, 12).fill({ color: glass, alpha });
@@ -781,6 +881,15 @@ export class TowerView {
     }
   }
 
+  /** Shutters over a shop that went out of business. */
+  private drawShutters(g: Graphics, u: Unit): void {
+    const x = unitX(u.col);
+    const y = floorY(u.floor) + 4;
+    const w = DEFS[u.kind].width * CELL_W - 2;
+    g.rect(x + 2, y, w - 4, FLOOR_H - 7).fill(0x59627d);
+    for (let i = 1; i < 6; i++) g.rect(x + 2, y + i * 4.6, w - 4, 1).fill(0x3d4560);
+  }
+
   /** Tints each cell by how loud it gets, and names the sources. */
   private drawNoise(s: Graphics, units: readonly Unit[], top: number): void {
     for (let floor = 2; floor <= Math.min(MAX_FLOORS, top + 1); floor++) {
@@ -793,7 +902,7 @@ export class TowerView {
     }
     for (const u of units) {
       const n = DEFS[u.kind].noise;
-      if (!n || u.kind === 'elevator') continue;
+      if (!n || u.closed || u.kind === 'elevator') continue;
       const when = n.day && n.evening ? 'day and evening' : n.day ? 'day' : 'evening';
       const t = this.text(`${DEFS[u.kind].name} · ${when}`, 10, COLOR.navy, true);
       const tx = unitX(u.col) + 4;
